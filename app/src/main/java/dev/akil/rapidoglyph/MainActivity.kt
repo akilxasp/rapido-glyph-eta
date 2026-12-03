@@ -29,33 +29,60 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
-import kotlin.math.max
+import android.graphics.drawable.RippleDrawable
+import android.text.format.DateFormat
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.webkit.WebResourceRequest
+import android.widget.ImageButton
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import java.util.Date
 
 class MainActivity : Activity() {
-    private lateinit var etaEyebrow: TextView
-    private lateinit var etaValue: TextView
-    private lateinit var etaMeta: TextView
-    private lateinit var etaStatusDot: View
-    private lateinit var etaMatrixPreview: GlyphMatrixPreviewView
-    private lateinit var etaTextGroup: LinearLayout
-    private lateinit var notificationRow: SetupRow
-    private lateinit var glyphRow: SetupRow
+    private enum class Page { HOME, SETTINGS, GLYPH, DIAGNOSTICS }
+    private enum class Home { APPS, ACCESS, GLYPH, WAITING, LIVE, DEMO }
+    private var page = Page.HOME
+    private var lastHome: Home? = null
+    private var screenOnly = false
+    private lateinit var store: EtaStore
+    private lateinit var scroll: ScrollView
+    private lateinit var title: TextView
+    private lateinit var gear: ImageButton
+    private lateinit var back: Button
+    private lateinit var home: LinearLayout
+    private lateinit var settings: LinearLayout
+    private lateinit var glyph: LinearLayout
+    private lateinit var diagnostics: LinearLayout
+    private lateinit var step: LinearLayout
+    private lateinit var waiting: LinearLayout
+    private lateinit var eta: LinearLayout
+    private lateinit var stepTitle: TextView
+    private lateinit var stepBody: TextView
     private lateinit var watchedNames: TextView
-    private lateinit var setupSummary: Button
-    private lateinit var setupRows: LinearLayout
-    private lateinit var rawText: TextView
-    private lateinit var developerPanel: LinearLayout
-    private lateinit var developerToggle: Button
-    private lateinit var previewButton: Button
-    private lateinit var restingGlyphStatus: TextView
+    private lateinit var next: Button
+    private lateinit var skip: Button
+    private lateinit var endTest: Button
+    private lateinit var test: Button
+    private lateinit var panel: WebView
+    private lateinit var countText: TextView
+    private lateinit var unit: TextView
+    private lateinit var detail: TextView
+    private lateinit var notificationState: TextView
+    private lateinit var glyphState: TextView
+    private lateinit var glyphMatrix: GlyphMatrixPreviewView
     private lateinit var brightnessValue: TextView
     private lateinit var brightnessSeekBar: SeekBar
-    private lateinit var store: EtaStore
+    private lateinit var restingGlyphStatus: TextView
+    private lateinit var rawText: TextView
+    private var digits = "--"
+    private var mode = "idle"
+    private var panelReady = false
+    private var lastDraw: Pair<String, String>? = null
+    private var stepAction: () -> Unit = {}
+    private val goBack = OnBackInvokedCallback { previousPage() }
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var setupExpanded = true
-    private var previousSetupComplete: Boolean? = null
-    private var previousEtaPresentation: String? = null
     private var brightnessDragging = false
     private var pendingBrightnessPercent = EtaStore.DEFAULT_GLYPH_BRIGHTNESS_PERCENT
 
@@ -78,7 +105,9 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = EtaStore(this)
+        screenOnly = getPreferences(MODE_PRIVATE).getBoolean("screenOnly", false)
         setContentView(buildContent())
+        savedInstanceState?.getString("page")?.let { showPage(Page.valueOf(it)) }
     }
 
     override fun onStart() {
@@ -89,6 +118,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        panel.onResume()
         refresh()
     }
 
@@ -99,6 +129,7 @@ class MainActivity : Activity() {
         }
         mainHandler.removeCallbacks(foregroundTicker)
         store.unregister(preferenceListener)
+        panel.onPause()
         super.onStop()
     }
 
@@ -128,288 +159,355 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("page", page.name)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onDestroy() {
+        if (page != Page.HOME) onBackInvokedDispatcher.unregisterOnBackInvokedCallback(goBack)
+        (panel.parent as? android.view.ViewGroup)?.removeView(panel)
+        panel.destroy()
+        super.onDestroy()
+    }
+
     private fun buildContent(): View {
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(24), dp(24), dp(40))
-            setOnApplyWindowInsetsListener { view, windowInsets ->
-                val systemBars = windowInsets.getInsets(WindowInsets.Type.systemBars())
-                view.setPadding(
-                    dp(24),
-                    systemBars.top + dp(24),
-                    dp(24),
-                    systemBars.bottom + dp(40),
-                )
-                windowInsets
+        val root = column().apply {
+            setBackgroundColor(BLACK)
+            setOnApplyWindowInsetsListener { v, i ->
+                val safe = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                v.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+                i
             }
         }
-
-        content.addView(label(getString(R.string.brand_label), RED))
-        content.addView(text(getString(R.string.title), 36f, Color.BLACK, Typeface.BOLD).apply {
-            typeface = resources.getFont(R.font.doto)
-            fontVariationSettings = "'ROND' 100, 'wght' 700"
-            letterSpacing = 0.02f
-            setPadding(0, dp(5), 0, 0)
-            isAccessibilityHeading = true
-        })
-        content.addView(text(getString(R.string.tagline), 16f, MUTED).apply {
-            setPadding(0, dp(8), 0, dp(24))
-        })
-
-        content.addView(etaCard())
-        watchedNames = text("", 14f, MUTED).apply { setPadding(0, 0, 0, dp(4)) }
-        content.addView(watchedNames)
-        content.addView(secondaryButton("Watched apps") { chooseApps() })
-        content.addView(sectionTitle(getString(R.string.setup_heading)))
-        content.addView(setupCard())
-        content.addView(sectionTitle(getString(R.string.glyph_brightness_heading)))
-        content.addView(brightnessCard())
-        content.addView(sectionTitle(getString(R.string.custom_glyph_heading)))
-        content.addView(customGlyphCard())
-
-        developerToggle = sectionToggle(getString(R.string.developer_tools_collapsed)).apply {
-            setOnClickListener {
-                val opening = developerPanel.visibility != View.VISIBLE
-                developerPanel.visibility = if (opening) View.VISIBLE else View.GONE
-                text = getString(
-                    if (opening) {
-                        R.string.developer_tools_expanded
-                    } else {
-                        R.string.developer_tools_collapsed
-                    },
-                )
-                stateDescription = getString(
-                    if (opening) R.string.expanded else R.string.collapsed,
-                )
-            }
-        }
-        content.addView(developerToggle)
-        developerPanel = developerPanel()
-        content.addView(developerPanel)
-
-        return ScrollView(this).apply {
-            setBackgroundColor(Color.WHITE)
-            isFillViewport = true
-            addView(content)
-            content.requestApplyInsets()
-        }
-    }
-
-    private fun etaCard() = FrameLayout(this).apply {
-        background = rounded(BLACK, 28, CARD_STROKE)
-        clipToOutline = true
-        minimumHeight = dp(156)
-
-        etaMatrixPreview = GlyphMatrixPreviewView(this@MainActivity).apply {
-            alpha = 0.82f
-        }
-        addView(
-            etaMatrixPreview,
-            FrameLayout.LayoutParams(dp(104), dp(104), Gravity.END or Gravity.TOP).apply {
-                topMargin = dp(17)
-                marginEnd = dp(17)
-            },
-        )
-
-        etaTextGroup = LinearLayout(this@MainActivity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(22), dp(24), dp(22))
-
-            addView(LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                etaStatusDot = View(this@MainActivity).apply {
-                    background = circle(ON_DARK)
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                }
-                addView(
-                    etaStatusDot,
-                    LinearLayout.LayoutParams(dp(6), dp(6)).apply {
-                        marginEnd = dp(10)
-                    },
-                )
-                etaEyebrow = label(getString(R.string.ready_heading), Color.WHITE).apply {
-                    isAccessibilityHeading = true
-                }
-                addView(etaEyebrow)
-            })
-
-            etaValue = text("—", 52f, Color.WHITE, Typeface.BOLD).apply {
-                typeface = Typeface.MONOSPACE
-                letterSpacing = -0.04f
-                setPadding(0, dp(8), dp(104), dp(4))
-            }
-            addView(etaValue)
-            etaMeta = text("Waiting for an ETA from your watched apps", 14f, ON_DARK).apply {
-                setPadding(0, dp(4), 0, 0)
-            }
-            addView(etaMeta)
-        }
-        addView(
-            etaTextGroup,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-            ),
-        )
-    }.apply {
-        layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply { bottomMargin = dp(28) }
-    }
-
-    private fun setupCard() = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        background = rounded(SURFACE, 24)
-        clipToOutline = true
-
-        setupSummary = Button(this@MainActivity).apply {
-            text = getString(R.string.setup_complete_review)
-            textSize = 13f
-            setTextColor(Color.BLACK)
-            typeface = Typeface.MONOSPACE
-            letterSpacing = 0.05f
+        root.addView(LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(18), dp(8), dp(18), dp(8))
-            minHeight = dp(58)
-            background = setupRowBackground()
-            stateListAnimator = null
-            visibility = View.GONE
-            setOnClickListener {
-                setupExpanded = !setupExpanded
-                updateSetupVisibility(setupComplete = true)
+            setPadding(dp(16), 0, dp(12), 0)
+            back = secondaryButton("‹", ::previousPage).apply {
+                gravity = Gravity.CENTER
+                textSize = 30f
+                contentDescription = "Back"
+            }
+            addView(back, LinearLayout.LayoutParams(dp(48), -1))
+            title = text("Any Minute Now", 20f, Color.WHITE).apply { isAccessibilityHeading = true }
+            addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+            gear = ImageButton(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_settings_24)
+                contentDescription = "Settings"
+                background = setupRowBackground()
+                setOnClickListener { showPage(Page.SETTINGS) }
+            }
+            addView(gear, LinearLayout.LayoutParams(dp(48), dp(48)))
+        }, LinearLayout.LayoutParams(-1, dp(56)))
+        val pages = column()
+        home = body()
+        settings = body()
+        glyph = body()
+        diagnostics = body()
+        listOf(home, settings, glyph, diagnostics).forEach { pages.addView(it) }
+        waiting = column().apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(text("No active ETA", 24f, Color.WHITE).apply {
+                gravity = Gravity.CENTER
+                isAccessibilityHeading = true
+            })
+            watchedNames = text("", 14f, MUTED).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(8), 0, 0)
+            }
+            addView(watchedNames)
+        }
+        home.addView(waiting, LinearLayout.LayoutParams(-1, -2))
+        eta = countdown()
+        home.addView(eta, LinearLayout.LayoutParams(-1, -2))
+        step = column().apply {
+            setPadding(0, dp(24), 0, 0)
+            stepTitle = text("", 23f, Color.WHITE).apply {
+                isAccessibilityHeading = true
+                setPadding(0, 0, 0, dp(7))
+            }
+            addView(stepTitle)
+            stepBody = text("", 14f, MUTED).apply { setPadding(0, 0, 0, dp(12)) }
+            addView(stepBody)
+            next = secondaryButton("") { stepAction() }.apply {
+                gravity = Gravity.CENTER
+                setTextColor(BLACK)
+                background = RippleDrawable(ColorStateList.valueOf(0x22000000), rounded(RED, 8), null)
+            }
+            addView(next, LinearLayout.LayoutParams(-1, -2))
+        }
+        home.addView(step, LinearLayout.LayoutParams(-1, -2))
+        skip = secondaryButton("Use on screen only") {
+            screenOnly = true
+            getPreferences(MODE_PRIVATE).edit().putBoolean("screenOnly", true).apply()
+            refresh()
+        }
+        home.addView(skip, LinearLayout.LayoutParams(-2, -2))
+        endTest = secondaryButton("End test") { store.endPreview(); refresh() }
+        home.addView(endTest, LinearLayout.LayoutParams(-2, -2))
+
+        settings.addView(settingsRow("Watched apps", ::chooseApps))
+        settings.addView(divider())
+        notificationState = text("", 14f, MUTED)
+        settings.addView(statusRow("Notification access", notificationState, ::showNotificationAccessExplanation))
+        settings.addView(divider())
+        settings.addView(settingsRow("Glyph") { showPage(Page.GLYPH) })
+        settings.addView(divider())
+        test = settingsRow("Run 7-minute test") {
+            if (store.read().liveMinutes() == null) {
+                store.requestPreview(7)
+                showPage(Page.HOME)
+                refresh()
             }
         }
-        addView(setupSummary)
+        settings.addView(test)
+        settings.addView(divider())
+        settings.addView(settingsRow("Diagnostics") { showPage(Page.DIAGNOSTICS) })
+        glyphState = text("", 14f, MUTED)
+        glyph.addView(statusRow("Always-on Glyph", glyphState, ::showGlyphToyInstructions))
+        glyph.addView(divider())
+        glyph.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(18), 0, dp(8))
+            glyphMatrix = GlyphMatrixPreviewView(this@MainActivity).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            addView(glyphMatrix, LinearLayout.LayoutParams(dp(72), dp(72)))
+        })
+        glyph.addView(brightnessCard())
+        glyph.addView(divider())
+        glyph.addView(customGlyphCard())
+        diagnostics.addView(secondaryButton("Copy diagnostics") { copyDebugDump(false) })
+        diagnostics.addView(secondaryButton("Copy raw diagnostics", ::confirmRawDebugDump))
+        diagnostics.addView(text("Latest notification payload", 14f, MUTED).apply {
+            setPadding(0, dp(20), 0, dp(8))
+        })
+        rawText = text("", 13f, MUTED).apply { setTextIsSelectable(true) }
+        diagnostics.addView(rawText)
 
-        setupRows = LinearLayout(this@MainActivity).apply {
-            orientation = LinearLayout.VERTICAL
+        scroll = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            addView(pages)
+            addOnLayoutChangeListener { _, _, t, _, b, _, ot, _, ob ->
+                if (b - t != ob - ot) home.minimumHeight = b - t
+            }
         }
-        notificationRow = setupRow(
-            number = "01",
-            title = getString(R.string.notification_access_title),
-            description = getString(R.string.notification_access_description),
-            onClick = ::showNotificationAccessExplanation,
-        )
-        setupRows.addView(notificationRow.container)
-        setupRows.addView(divider())
-
-        glyphRow = setupRow(
-            number = "02",
-            title = getString(R.string.glyph_toy_title),
-            description = getString(R.string.glyph_toy_description),
-            onClick = ::showGlyphToyInstructions,
-        )
-        setupRows.addView(glyphRow.container)
-        setupRows.addView(divider())
-
-        addView(setupRows)
-    }.apply {
-        layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply { bottomMargin = dp(18) }
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        showPage(Page.HOME)
+        return root
     }
 
-    private fun setupRow(
-        number: String,
-        title: String,
-        description: String,
-        onClick: () -> Unit,
-    ): SetupRow {
-        val stateView = label(getString(R.string.status_not_set), MUTED).apply {
-            gravity = Gravity.END
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    private fun body() = column().apply { setPadding(dp(20), dp(8), dp(20), dp(24)) }
+    private fun visible(show: Boolean) = if (show) View.VISIBLE else View.GONE
+    private fun previousPage() = showPage(if (page == Page.SETTINGS) Page.HOME else Page.SETTINGS)
+
+    private fun secondaryButton(label: String, action: () -> Unit) = Button(this).apply {
+        text = label
+        isAllCaps = false
+        textSize = 14f
+        minHeight = dp(48)
+        gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        setPadding(dp(10), 0, dp(10), 0)
+        setTextColor(Color.WHITE)
+        stateListAnimator = null
+        background = RippleDrawable(ColorStateList.valueOf(0x22FFFFFF), rounded(BLACK, 8), null)
+        setOnClickListener { action() }
+    }
+
+    private fun settingsRow(label: String, action: () -> Unit) = secondaryButton(label, action).apply {
+        minHeight = dp(60)
+        textSize = 16f
+        setPadding(dp(4), 0, dp(4), 0)
+        layoutParams = LinearLayout.LayoutParams(-1, -2)
+    }
+
+    private fun statusRow(label: String, state: TextView, action: () -> Unit) = LinearLayout(this).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(4), dp(8), dp(4), dp(8))
+        minimumHeight = dp(60)
+        background = setupRowBackground()
+        isFocusable = true
+        setOnClickListener { action() }
+        contentDescription = label
+        addView(text(label, 16f, Color.WHITE), LinearLayout.LayoutParams(0, -2, 1f))
+        addView(state)
+        addView(text("›", 20f, MUTED).apply { setPadding(dp(12), 0, 0, 0) })
+    }
+
+    private fun showPage(to: Page) {
+        home.visibility = visible(to == Page.HOME)
+        settings.visibility = visible(to == Page.SETTINGS)
+        glyph.visibility = visible(to == Page.GLYPH)
+        diagnostics.visibility = visible(to == Page.DIAGNOSTICS)
+        gear.visibility = visible(to == Page.HOME)
+        back.visibility = visible(to != Page.HOME)
+        title.text = when (to) {
+            Page.HOME -> "Any Minute Now"
+            Page.SETTINGS -> "Settings"
+            Page.GLYPH -> "Glyph"
+            Page.DIAGNOSTICS -> "Diagnostics"
         }
-        val titleView = text(title, 15f, Color.BLACK).apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        if (page == Page.HOME && to != Page.HOME) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, goBack)
+        } else if (page != Page.HOME && to == Page.HOME) {
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(goBack)
         }
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                addView(titleView)
-                addView(stateView)
-                addView(text("›", 20f, Color.BLACK).apply {
-                    setPadding(dp(10), 0, 0, 0)
-                })
-            })
-            addView(text(description, 14f, MUTED).apply {
-                setPadding(0, dp(3), 0, 0)
-            })
-        }
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.TOP
-            setPadding(dp(18), dp(17), dp(18), dp(17))
-            minimumHeight = dp(76)
-            isClickable = true
-            isFocusable = true
-            background = setupRowBackground()
-            addView(label(number, MUTED).apply {
-                gravity = Gravity.START
-                layoutParams = LinearLayout.LayoutParams(dp(54), LinearLayout.LayoutParams.WRAP_CONTENT)
-            })
-            addView(body, LinearLayout.LayoutParams(
-                0,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                1f,
-            ))
-            setOnClickListener { onClick() }
-            accessibilityDelegate = object : View.AccessibilityDelegate() {
-                override fun onInitializeAccessibilityNodeInfo(
-                    host: View,
-                    info: AccessibilityNodeInfo,
-                ) {
-                    super.onInitializeAccessibilityNodeInfo(host, info)
-                    info.className = Button::class.java.name
+        page = to
+        scroll.scrollTo(0, 0)
+    }
+
+    private fun countdown() = column().apply {
+        gravity = Gravity.CENTER_HORIZONTAL
+        addView(FrameLayout(this@MainActivity).apply {
+            countText = text("", 78f, Color.WHITE).apply {
+                gravity = Gravity.CENTER
+                typeface = Typeface.MONOSPACE
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            addView(countText, FrameLayout.LayoutParams(-1, -1))
+            panel = WebView(this@MainActivity).apply {
+                setBackgroundColor(BLACK)
+                alpha = 0f
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                isFocusable = false
+                isClickable = false
+                isLongClickable = false
+                settings.javaScriptEnabled = true
+                settings.blockNetworkLoads = true
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.domStorageEnabled = false
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+                    override fun onPageFinished(view: WebView, url: String) {
+                        panelReady = true
+                        syncPanel()
+                    }
                 }
+                runCatching { assets.open("amn/display.html").bufferedReader().use { it.readText() } }
+                    .getOrNull()?.let { loadDataWithBaseURL("https://appassets.androidplatform.net/amn/",
+                        it, "text/html", "UTF-8", null) }
             }
+            addView(panel, FrameLayout.LayoutParams(-1, -1))
+        }, LinearLayout.LayoutParams(-1, dp(150)))
+        unit = text("", 20f, Color.WHITE).apply { gravity = Gravity.CENTER }
+        addView(unit)
+        detail = text("", 14f, MUTED).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, dp(16), 0, dp(4))
         }
-        return SetupRow(container, stateView, title, description)
+        addView(detail)
     }
 
-    private fun developerPanel() = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        visibility = View.GONE
-        setPadding(dp(18), dp(18), dp(18), dp(18))
-        background = rounded(SURFACE, 20)
+    private fun syncPanel() {
+        val pair = digits to mode
+        if (!panelReady || lastDraw == pair) return
+        lastDraw = pair
+        panel.evaluateJavascript("window.setDisplay?.('$digits', '$mode') === true") {
+            if (it == "true" && panel.alpha == 0f) revealPanel(0)
+            if (it != "true") lastDraw = null
+        }
+    }
 
-        previewButton = secondaryButton(getString(R.string.preview_seven_minutes)) {
-            store.requestPreview(7)
-            DiagnosticLog.record(this@MainActivity, "7-minute test requested")
-            Toast.makeText(
-                this@MainActivity,
-                getString(R.string.preview_requested),
-                Toast.LENGTH_LONG,
-            ).show()
+    private fun revealPanel(attempt: Int) {
+        if (isDestroyed || attempt >= 12 || panel.alpha != 0f) return
+        panel.postDelayed({
+            if (!isDestroyed) panel.evaluateJavascript("Boolean(document.querySelector('canvas')?.width)") {
+                if (it == "true" && !isDestroyed) panel.alpha = 1f else revealPanel(attempt + 1)
+            }
+        }, 100L)
+    }
+
+    private fun refresh() {
+        val now = System.currentTimeMillis()
+        val state = store.read()
+        val access = isNotificationAccessEnabled()
+        val glyphReady = state.glyphConfirmedAtMillis > 0L
+        val packages = store.selectedApps()
+        val apps = packages.mapNotNull(::labelForPackage).sorted()
+        val live = state.liveMinutes(now)?.takeIf { access && state.sourcePackage in packages }
+        val demo = state.testMinutes(now)?.takeIf { live == null }
+        val minutes = live ?: demo
+        val screen = when {
+            live != null -> Home.LIVE
+            demo != null -> Home.DEMO
+            apps.isEmpty() || !(access || getPreferences(MODE_PRIVATE).getBoolean("reviewedApps", false)) -> Home.APPS
+            !access -> Home.ACCESS
+            !glyphReady && !screenOnly -> Home.GLYPH
+            else -> Home.WAITING
         }
-        addView(previewButton)
-        addView(secondaryButton(getString(R.string.copy_redacted_dump)) {
-            copyDebugDump(includeRawPayload = false)
-        })
-        addView(secondaryButton(getString(R.string.copy_raw_dump)) {
-            confirmRawDebugDump()
-        })
-        addView(secondaryButton(getString(R.string.refresh_diagnostics)) { refresh() })
-        addView(label(getString(R.string.latest_payload_heading), MUTED).apply {
-            setPadding(0, dp(22), 0, dp(8))
-            isAccessibilityHeading = true
-        })
-        rawText = text("", 13f, MUTED).apply {
-            typeface = Typeface.MONOSPACE
-            setTextIsSelectable(true)
+        val setup = screen in setOf(Home.APPS, Home.ACCESS, Home.GLYPH)
+        home.gravity = if (setup) Gravity.TOP else Gravity.CENTER
+        step.visibility = visible(setup)
+        waiting.visibility = visible(screen == Home.WAITING)
+        eta.visibility = visible(minutes != null)
+        skip.visibility = visible(screen == Home.GLYPH)
+        endTest.visibility = visible(screen == Home.DEMO)
+        watchedNames.text = "Watching " + if (apps.size <= 2) apps.joinToString(" and ")
+            else apps.take(2).joinToString(", ") + " + ${apps.size - 2} more"
+        when (screen) {
+            Home.APPS -> setStep("Choose apps", "Pick the apps you want to watch for ETAs.",
+                "Choose apps", ::chooseApps)
+            Home.ACCESS -> setStep("Allow notification access",
+                "Android needs this permission to read ETAs. Only the apps you choose are watched, and nothing leaves your phone.",
+                "Continue", ::showNotificationAccessExplanation)
+            Home.GLYPH -> setStep("Set up Glyph",
+                "Choose ${getString(R.string.toy_name)} as your Always-on Glyph Toy to see the ETA when your phone is face down.",
+                "Open Glyph setup", ::showGlyphToyInstructions)
+            Home.WAITING -> Unit
+            Home.LIVE, Home.DEMO -> {
+                val count = requireNotNull(minutes)
+                unit.text = if (count == 0) "ETA reached" else "min"
+                unit.contentDescription = when (count) {
+                    0 -> "Estimated time reached"
+                    1 -> "1 minute remaining"
+                    else -> "$count minutes remaining"
+                }
+                val source = labelForPackage(state.sourcePackage) ?: "Live ETA"
+                val due = DateFormat.getTimeFormat(this).format(Date(state.etaAtMillis))
+                detail.text = if (demo != null) "Test countdown"
+                    else if (count == 0) source else "$source · Around $due"
+                digits = count.toString()
+                mode = if (demo != null) "demo" else "live"
+                countText.text = digits
+                syncPanel()
+            }
         }
-        addView(rawText)
+        if (page == Page.HOME && lastHome != screen) scroll.scrollTo(0, 0)
+        lastHome = screen
+        val brightness = store.glyphBrightnessPercent()
+        glyphMatrix.showMinutes(minutes, brightness, store.restingGlyphFrame())
+        if (!brightnessDragging && brightnessSeekBar.progress != brightness) {
+            brightnessSeekBar.progress = brightness
+        }
+        updateBrightnessLabel(if (brightnessDragging) brightnessSeekBar.progress else brightness)
+        notificationState.text = if (access) "Enabled" else "Required"
+        (notificationState.parent as? View)?.stateDescription = notificationState.text
+        glyphState.text = if (glyphReady) "Confirmed" else "Not set up"
+        (glyphState.parent as? View)?.stateDescription = glyphState.text
+        test.isEnabled = live == null
+        test.alpha = if (live == null) 1f else 0.45f
+        test.text = if (live != null) "Test unavailable during a live ETA"
+            else if (demo != null) "Restart 7-minute test" else "Run 7-minute test"
+        rawText.text = state.rawNotification.ifBlank { getString(R.string.no_payload) }
+        restingGlyphStatus.text = getString(if (store.restingGlyphFrame() == null)
+            R.string.resting_glyph_builtin else R.string.resting_glyph_imported)
+    }
+
+    private fun setStep(title: String, body: String, button: String, action: () -> Unit) {
+        stepTitle.text = title
+        stepBody.text = body
+        next.text = button
+        stepAction = action
     }
 
     private fun customGlyphCard() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(18), dp(17), dp(18), dp(18))
-        background = rounded(SURFACE, 20)
+        setPadding(dp(4), dp(16), dp(4), dp(18))
 
-        addView(text(getString(R.string.custom_glyph_title), 15f, Color.BLACK))
+        addView(text(getString(R.string.custom_glyph_title), 15f, Color.WHITE))
         addView(text(getString(R.string.custom_glyph_description), 14f, MUTED).apply {
             setPadding(0, dp(4), 0, dp(4))
         })
@@ -438,13 +536,12 @@ class MainActivity : Activity() {
 
     private fun brightnessCard() = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(18), dp(17), dp(18), dp(14))
-        background = rounded(SURFACE, 20)
+        setPadding(dp(4), dp(16), dp(4), dp(14))
 
         addView(LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(text(getString(R.string.glyph_brightness_app_output), 15f, Color.BLACK).apply {
+            addView(text(getString(R.string.glyph_brightness_app_output), 15f, Color.WHITE).apply {
                 layoutParams = LinearLayout.LayoutParams(
                     0,
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -456,7 +553,7 @@ class MainActivity : Activity() {
                     R.string.glyph_brightness_value,
                     EtaStore.DEFAULT_GLYPH_BRIGHTNESS_PERCENT,
                 ),
-                Color.BLACK,
+                Color.WHITE,
             )
             addView(brightnessValue)
         })
@@ -556,46 +653,10 @@ class MainActivity : Activity() {
         return result.toString()
     }
 
-    private fun sectionTitle(value: String) = label(value, Color.BLACK).apply {
-        setPadding(dp(4), 0, 0, dp(12))
-        isAccessibilityHeading = true
-    }
-
-    private fun sectionToggle(value: String) = Button(this).apply {
-        text = value
-        textSize = 13f
-        letterSpacing = 0.08f
-        setTextColor(Color.BLACK)
-        typeface = Typeface.MONOSPACE
-        gravity = Gravity.START or Gravity.CENTER_VERTICAL
-        setPadding(dp(4), dp(20), dp(4), dp(12))
-        minHeight = dp(58)
-        background = ColorDrawable(Color.TRANSPARENT)
-        stateListAnimator = null
-        stateDescription = getString(R.string.collapsed)
-    }
-
-    private fun secondaryButton(label: String, action: () -> Unit) =
-        Button(this).apply {
-            text = label
-            textSize = 13f
-            letterSpacing = 0.05f
-            setTextColor(Color.BLACK)
-            typeface = Typeface.MONOSPACE
-            background = rounded(Color.WHITE, 14, STROKE)
-            minHeight = dp(50)
-            stateListAnimator = null
-            setOnClickListener { action() }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(10) }
-        }
-
     private fun label(value: String, color: Int) =
         text(value, 12f, color, Typeface.BOLD).apply {
-            typeface = Typeface.MONOSPACE
-            letterSpacing = 0.12f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            letterSpacing = 0f
         }
 
     private fun text(
@@ -626,12 +687,6 @@ class MainActivity : Activity() {
             stroke?.let { setStroke(dp(1), it) }
         }
 
-    private fun circle(fill: Int) =
-        GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(fill)
-        }
-
     private fun setupRowBackground() = StateListDrawable().apply {
         addState(
             intArrayOf(android.R.attr.state_pressed),
@@ -657,8 +712,8 @@ class MainActivity : Activity() {
 
     private fun showGlyphToyInstructions() {
         AlertDialog.Builder(this)
-            .setTitle(R.string.glyph_dialog_title)
-            .setMessage(R.string.glyph_dialog_message)
+            .setTitle("Set up Glyph")
+            .setMessage("In Glyph settings, choose " + getString(R.string.toy_name) + " as your Always-on Glyph Toy.")
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.open_glyph_toys) { _, _ ->
                 openGlyphToySettings()
@@ -669,6 +724,7 @@ class MainActivity : Activity() {
     private fun chooseApps() {
         WatchedAppsPicker(this).show(store.selectedApps()) { selected ->
             store.setSelectedApps(selected)
+            getPreferences(MODE_PRIVATE).edit().putBoolean("reviewedApps", true).apply()
             refresh()
         }
     }
@@ -745,194 +801,6 @@ class MainActivity : Activity() {
         ).show()
     }
 
-    private fun refresh() {
-        val nowMillis = System.currentTimeMillis()
-        val state = store.read()
-        val names = store.selectedApps().mapNotNull(::labelForPackage).sorted()
-        watchedNames.text = if (names.isEmpty()) "No installed apps selected"
-            else "Watching: " + names.joinToString()
-        val brightnessPercent = store.glyphBrightnessPercent()
-        val notificationAccess = isNotificationAccessEnabled()
-        val glyphConfirmed = state.glyphConfirmedAtMillis > 0L
-        val setupComplete = notificationAccess && glyphConfirmed
-        val displayEta = state.displayEta(nowMillis)
-        val minutes = displayEta?.minutes
-        val liveMinutes = state.liveMinutes(nowMillis)
-
-        val presentation = when {
-            displayEta?.source == DisplayEtaSource.RAPIDO -> {
-                EtaPresentation(
-                    labelForPackage(state.sourcePackage) ?: "Live ETA",
-                    getString(R.string.minutes_value, displayEta.minutes),
-                    etaFreshness(state.etaUpdatedAtMillis, nowMillis),
-                    RED,
-                    displayEta.minutes,
-                )
-            }
-            displayEta?.source == DisplayEtaSource.TEST -> {
-                EtaPresentation(
-                    getString(R.string.test_mode_heading),
-                    getString(R.string.minutes_value, displayEta.minutes),
-                    getString(R.string.test_pickup),
-                    Color.WHITE,
-                    displayEta.minutes,
-                )
-            }
-            !notificationAccess -> {
-                EtaPresentation(
-                    getString(R.string.setup_required_heading),
-                    "—",
-                    getString(R.string.enable_notification_next),
-                    RED,
-                    null,
-                )
-            }
-            !glyphConfirmed -> {
-                EtaPresentation(
-                    getString(R.string.setup_required_heading),
-                    "—",
-                    getString(R.string.select_glyph_next),
-                    RED,
-                    null,
-                )
-            }
-            else -> {
-                EtaPresentation(
-                    getString(R.string.ready_heading),
-                    "—",
-                    "Waiting for an ETA from your watched apps",
-                    Color.WHITE,
-                    null,
-                )
-            }
-        }
-        updateEtaCard(presentation, brightnessPercent)
-        if (!brightnessDragging && brightnessSeekBar.progress != brightnessPercent) {
-            brightnessSeekBar.progress = brightnessPercent
-        }
-        updateBrightnessLabel(
-            if (brightnessDragging) brightnessSeekBar.progress else brightnessPercent,
-        )
-
-        updateSetupRow(
-            notificationRow,
-            if (notificationAccess) {
-                getString(R.string.status_enabled)
-            } else {
-                getString(R.string.status_required)
-            },
-        )
-        updateSetupRow(
-            glyphRow,
-            if (glyphConfirmed) {
-                getString(R.string.status_confirmed)
-            } else {
-                getString(R.string.status_required)
-            },
-        )
-        val previous = previousSetupComplete
-        if (previous == null || (!previous && setupComplete)) {
-            setupExpanded = !setupComplete
-        }
-        previousSetupComplete = setupComplete
-        updateSetupVisibility(setupComplete)
-
-        previewButton.isEnabled = liveMinutes == null
-        previewButton.alpha = if (liveMinutes == null) 1f else 0.45f
-        previewButton.text = getString(
-            if (displayEta?.source == DisplayEtaSource.TEST) {
-                R.string.restart_seven_minutes
-            } else {
-                R.string.preview_seven_minutes
-            },
-        )
-        previewButton.contentDescription = if (liveMinutes != null) {
-            getString(R.string.preview_disabled_during_ride)
-        } else {
-            previewButton.text
-        }
-
-        rawText.text = state.rawNotification.ifBlank {
-            getString(R.string.no_payload)
-        }
-        restingGlyphStatus.text = getString(
-            if (store.restingGlyphFrame() == null) {
-                R.string.resting_glyph_builtin
-            } else {
-                R.string.resting_glyph_imported
-            },
-        )
-    }
-
-    private fun updateSetupVisibility(setupComplete: Boolean) {
-        setupSummary.visibility = if (setupComplete) View.VISIBLE else View.GONE
-        setupRows.visibility = if (!setupComplete || setupExpanded) View.VISIBLE else View.GONE
-        if (setupComplete) {
-            setupSummary.text = getString(
-                if (setupExpanded) R.string.setup_complete_hide else R.string.setup_complete_review,
-            )
-            setupSummary.stateDescription = getString(
-                if (setupExpanded) R.string.expanded else R.string.collapsed,
-            )
-        }
-    }
-
-    private fun updateSetupRow(row: SetupRow, state: String) {
-        row.state.text = state
-        row.state.setTextColor(
-            if (state == getString(R.string.status_required)) RED else MUTED,
-        )
-        row.container.stateDescription = state
-        row.container.contentDescription = getString(
-            R.string.setup_row_accessibility,
-            row.title,
-            state,
-            row.description,
-        )
-    }
-
-    private fun updateEtaCard(presentation: EtaPresentation, brightnessPercent: Int) {
-        etaEyebrow.text = presentation.heading
-        etaValue.text = presentation.value
-        etaMeta.text = presentation.meta
-        etaStatusDot.background = circle(presentation.dotColor)
-        etaMatrixPreview.showMinutes(
-            presentation.minutes,
-            brightnessPercent,
-            store.restingGlyphFrame(),
-        )
-
-        val key = "${presentation.heading}|${presentation.value}|${presentation.meta}"
-        if (previousEtaPresentation != null && previousEtaPresentation != key) {
-            etaTextGroup.animate().cancel()
-            etaMatrixPreview.animate().cancel()
-            etaTextGroup.alpha = 0.55f
-            etaTextGroup.translationY = dp(4).toFloat()
-            etaMatrixPreview.alpha = 0.35f
-            etaTextGroup.animate()
-                .alpha(1f)
-                .translationY(0f)
-                .setDuration(STATE_TRANSITION_MILLIS)
-                .start()
-            etaMatrixPreview.animate()
-                .alpha(0.82f)
-                .setDuration(STATE_TRANSITION_MILLIS)
-                .start()
-        }
-        previousEtaPresentation = key
-    }
-
-    private fun etaFreshness(etaUpdatedAtMillis: Long, nowMillis: Long): String {
-        if (etaUpdatedAtMillis <= 0L) return getString(R.string.rapido_pickup)
-        val ageMinutes = max(0L, (nowMillis - etaUpdatedAtMillis) / MILLIS_PER_MINUTE)
-        return when {
-            ageMinutes == 0L -> getString(R.string.updated_just_now)
-            ageMinutes >= STALE_UPDATE_MINUTES ->
-                getString(R.string.last_rapido_update_minutes, ageMinutes)
-            else -> getString(R.string.updated_minutes_ago, ageMinutes)
-        }
-    }
-
     private fun isNotificationAccessEnabled(): Boolean =
         Settings.Secure.getString(
             contentResolver,
@@ -943,45 +811,18 @@ class MainActivity : Activity() {
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
-    private data class SetupRow(
-        val container: LinearLayout,
-        val state: TextView,
-        val title: String,
-        val description: String,
-    )
-
-    private data class EtaPresentation(
-        val heading: String,
-        val value: String,
-        val meta: String,
-        val dotColor: Int,
-        val minutes: Int?,
-    )
-
     private companion object {
-        const val BLACK = 0xFF111111.toInt()
-        const val MUTED = 0xFF696969.toInt()
-        const val ON_DARK = 0xFFB7B7B7.toInt()
-        const val SURFACE = 0xFFF2F2F2.toInt()
-        const val STROKE = 0xFFD8D8D8.toInt()
-        const val CARD_STROKE = 0xFF2A2A2A.toInt()
-        const val ROW_PRESSED = 0xFFE2E2E2.toInt()
-        const val RED = 0xFFD71920.toInt()
-        const val ACTION_ACCESSIBILITY_DETAILS_SETTINGS =
-            "android.settings.ACCESSIBILITY_DETAILS_SETTINGS"
+        const val BLACK = 0xFF101010.toInt()
+        const val RED = 0xFFF2F2F2.toInt()
+        const val MUTED = 0xFFB3B3B3.toInt()
+        const val STROKE = 0xFF333333.toInt()
+        const val ROW_PRESSED = 0xFF262626.toInt()
         const val FOREGROUND_REFRESH_MILLIS = 30_000L
-        const val MILLIS_PER_MINUTE = 60_000L
-        const val STALE_UPDATE_MINUTES = 5L
-        const val STATE_TRANSITION_MILLIS = 180L
         const val BRIGHTNESS_PERSIST_DELAY_MILLIS = 120L
         const val REQUEST_IMPORT_RESTING_GLYPH = 4107
         const val MAX_IMPORT_CHARACTERS = 256 * 1024
-
         const val GLYPH_TOY_PACKAGE = "com.nothing.thirdparty"
-
-        val GLYPH_TOY_MANAGER = ComponentName(
-            GLYPH_TOY_PACKAGE,
-            "com.nothing.thirdparty.matrix.toys.manager.ToysManagerActivity",
-        )
+        val GLYPH_TOY_MANAGER = ComponentName(GLYPH_TOY_PACKAGE,
+            "com.nothing.thirdparty.matrix.toys.manager.ToysManagerActivity")
     }
 }

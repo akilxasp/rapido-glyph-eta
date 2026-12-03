@@ -124,6 +124,11 @@ class EtaStore(context: Context) {
             .apply()
     }
 
+    fun endPreview() {
+        preferences.edit().remove(KEY_TEST_ETA_AT).remove(KEY_TEST_STARTED_AT)
+            .remove(KEY_PREVIEW_REQUESTED_AT).apply()
+    }
+
     fun requestPreview(
         minutes: Int,
         nowMillis: Long = System.currentTimeMillis(),

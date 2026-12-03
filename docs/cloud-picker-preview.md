@@ -1,13 +1,7 @@
-# Any Minute Now Cloud Preview
+# Any Minute Now Cloud Redesign
 
-This preview starts from the v0.4.5 GitHub branch, not the newer redesign. It has its own Android package, `dev.akil.rapidoglyph.cloudpreview`, so it can be installed next to both the existing app and the redesigned Mac preview.
+This cloud branch reconstructs the monochrome Android screens from the Mac-built utility preview and keeps the exact packaged Dots Engine display and its license notices. It retains the cloud picker branch’s notification reader and adds no Accessibility service. The original Mac Kotlin checkout was not available for this reconstruction.
 
-Open **Watched apps**, search using the app's display name, and save your selection. The app watches only those sources for supported ongoing timers and ETAs. Rapido remains the default source. Android's notification-listener permission is still required. This preview does not register an Accessibility service.
+The separate Android package is `dev.akil.rapidoglyph.cloudpreview`. Open the settings gear, then **Watched apps** to search by app name. The rear display still uses the same Always-on Glyph Toy integration. This preview does not raise Nothing’s brightness limit or publish duplicate Live Updates.
 
-The rear display still uses the Nothing Glyph Toy. This build does not promise higher brightness, change Nothing's output limits, or post a second Live Update.
-
-To build with Android SDK 36 and the official Nothing Glyph Matrix AAR in `app/libs`:
-
-```sh
-./gradlew testDebugUnitTest lintDebug assembleDebug
-```
+With Android SDK 36 and Nothing’s official Glyph Matrix AAR in `app/libs`, run `./gradlew testDebugUnitTest lintDebug assembleDebug`. The workflow only builds/uploads APKs on request.
