@@ -33,7 +33,7 @@ internal class WatchedAppsPicker(private val activity: Activity) {
         val sort = Collator.getInstance()
         val apps = (launchable.keys + initial).asSequence()
             .filterNot { it == activity.packageName || it == "dev.akil.rapidoglyph" ||
-                it == "dev.akil.rapidoglyph.preview" || it == "dev.akil.rapidoglyph.cloudpreview" }
+                it == "dev.akil.rapidoglyph.preview" || it == "dev.akil.rapidoglyph.cloudpreview" || it == "dev.akil.rapidoglyph.directpreview" }
             .mapNotNull { id ->
                 val info = launchable[id] ?: runCatching { pm.getApplicationInfo(id, 0) }
                     .getOrNull() ?: return@mapNotNull null

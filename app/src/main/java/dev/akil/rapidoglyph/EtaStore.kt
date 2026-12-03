@@ -167,6 +167,12 @@ class EtaStore(context: Context) {
         preferences.edit().putLong(KEY_FORCE_REFRESH, nextToken).apply()
     }
 
+    fun directGlyphEnabled(): Boolean = preferences.getBoolean(KEY_DIRECT_GLYPH, true)
+
+    fun setDirectGlyphEnabled(enabled: Boolean) {
+        if (enabled != directGlyphEnabled()) preferences.edit().putBoolean(KEY_DIRECT_GLYPH, enabled).apply()
+    }
+
     fun glyphBrightnessPercent(): Int =
         preferences.getInt(KEY_GLYPH_BRIGHTNESS_PERCENT, DEFAULT_GLYPH_BRIGHTNESS_PERCENT)
             .coerceIn(MIN_GLYPH_BRIGHTNESS_PERCENT, MAX_GLYPH_BRIGHTNESS_PERCENT)
@@ -223,6 +229,7 @@ class EtaStore(context: Context) {
     }
 
     companion object {
+        const val KEY_DIRECT_GLYPH = "direct_glyph"
         const val KEY_SELECTED_APPS = "selected_apps"
         const val DEFAULT_SOURCE = "com.rapido.passenger"
         private const val KEY_SOURCE_PACKAGE = "source_package"

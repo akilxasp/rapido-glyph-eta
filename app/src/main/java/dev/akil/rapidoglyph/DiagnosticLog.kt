@@ -64,7 +64,7 @@ object DiagnosticLog {
             build=${Build.DISPLAY}
             notificationAccess=$notificationAccess
             glyphBrightnessPercent=${etaStore.glyphBrightnessPercent()}
-            restingGlyph=${if (etaStore.restingGlyphFrame() == null) "BUILT_IN" else "IMPORTED"}
+            directGlyph=${etaStore.directGlyphEnabled()}
             displayMinutes=${displayEta?.minutes}
             displaySource=${displayEta?.source}
             etaAtMillis=${state.etaAtMillis}
@@ -72,7 +72,6 @@ object DiagnosticLog {
             testEtaAtMillis=${state.testEtaAtMillis}
             testStartedAtMillis=${state.testStartedAtMillis}
             payloadUpdatedAtMillis=${state.payloadUpdatedAtMillis}
-            glyphConfirmedAtMillis=${state.glyphConfirmedAtMillis}
 
             --- latest Rapido notification payload ---
             ${if (includeRawPayload) {

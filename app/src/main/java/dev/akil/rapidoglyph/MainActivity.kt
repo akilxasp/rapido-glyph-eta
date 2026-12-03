@@ -28,6 +28,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.Switch
 import android.widget.Toast
 import android.graphics.drawable.RippleDrawable
 import android.text.format.DateFormat
@@ -41,10 +42,9 @@ import java.util.Date
 
 class MainActivity : Activity() {
     private enum class Page { HOME, SETTINGS, GLYPH, DIAGNOSTICS }
-    private enum class Home { APPS, ACCESS, GLYPH, WAITING, LIVE, DEMO }
+    private enum class Home { APPS, ACCESS, WAITING, LIVE, DEMO }
     private var page = Page.HOME
     private var lastHome: Home? = null
-    private var screenOnly = false
     private lateinit var store: EtaStore
     private lateinit var scroll: ScrollView
     private lateinit var title: TextView
@@ -61,7 +61,6 @@ class MainActivity : Activity() {
     private lateinit var stepBody: TextView
     private lateinit var watchedNames: TextView
     private lateinit var next: Button
-    private lateinit var skip: Button
     private lateinit var endTest: Button
     private lateinit var test: Button
     private lateinit var panel: WebView
@@ -69,11 +68,9 @@ class MainActivity : Activity() {
     private lateinit var unit: TextView
     private lateinit var detail: TextView
     private lateinit var notificationState: TextView
-    private lateinit var glyphState: TextView
     private lateinit var glyphMatrix: GlyphMatrixPreviewView
     private lateinit var brightnessValue: TextView
     private lateinit var brightnessSeekBar: SeekBar
-    private lateinit var restingGlyphStatus: TextView
     private lateinit var rawText: TextView
     private var digits = "--"
     private var mode = "idle"
@@ -105,7 +102,6 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = EtaStore(this)
-        screenOnly = getPreferences(MODE_PRIVATE).getBoolean("screenOnly", false)
         setContentView(buildContent())
         savedInstanceState?.getString("page")?.let { showPage(Page.valueOf(it)) }
     }
@@ -131,32 +127,6 @@ class MainActivity : Activity() {
         store.unregister(preferenceListener)
         panel.onPause()
         super.onStop()
-    }
-
-    @Deprecated("Deprecated in Android; retained because this app uses platform Activity APIs only")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_IMPORT_RESTING_GLYPH || resultCode != RESULT_OK) return
-        val uri = data?.data ?: return
-        runCatching {
-            val json = contentResolver.openInputStream(uri)?.use(::readImportText)
-                ?: throw IllegalArgumentException("Selected file could not be opened")
-            store.setRestingGlyphFrame(GlyphDesignImporter.parse(json))
-        }.onSuccess {
-            DiagnosticLog.record(this, "Resting Glyph JSON imported: pixels=169 normalized=true")
-            Toast.makeText(this, R.string.resting_glyph_imported_toast, Toast.LENGTH_LONG).show()
-            refresh()
-        }.onFailure { error ->
-            DiagnosticLog.record(this, "Resting Glyph JSON import failed", error)
-            Toast.makeText(
-                this,
-                getString(
-                    R.string.resting_glyph_import_error,
-                    error.message ?: error.javaClass.simpleName,
-                ),
-                Toast.LENGTH_LONG,
-            ).show()
-        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -237,12 +207,6 @@ class MainActivity : Activity() {
             addView(next, LinearLayout.LayoutParams(-1, -2))
         }
         home.addView(step, LinearLayout.LayoutParams(-1, -2))
-        skip = secondaryButton("Use on screen only") {
-            screenOnly = true
-            getPreferences(MODE_PRIVATE).edit().putBoolean("screenOnly", true).apply()
-            refresh()
-        }
-        home.addView(skip, LinearLayout.LayoutParams(-2, -2))
         endTest = secondaryButton("End test") { store.endPreview(); refresh() }
         home.addView(endTest, LinearLayout.LayoutParams(-2, -2))
 
@@ -263,8 +227,21 @@ class MainActivity : Activity() {
         settings.addView(test)
         settings.addView(divider())
         settings.addView(settingsRow("Diagnostics") { showPage(Page.DIAGNOSTICS) })
-        glyphState = text("", 14f, MUTED)
-        glyph.addView(statusRow("Always-on Glyph", glyphState, ::showGlyphToyInstructions))
+        val supportsRear = directGlyphSupported()
+        glyph.addView(Switch(this).apply {
+            text = "Rear Glyph"
+            textSize = 16f
+            minHeight = dp(60)
+            setPadding(dp(4), 0, dp(4), 0)
+            isEnabled = supportsRear
+            isChecked = supportsRear && store.directGlyphEnabled()
+            setOnCheckedChangeListener { _, enabled -> store.setDirectGlyphEnabled(enabled) }
+        })
+        glyph.addView(text(
+            if (supportsRear) "Shows only during an ETA or test. No Always-on Glyph Toy needed."
+            else "Direct rear output is available on compatible Nothing 4a Pro devices.",
+            14f, MUTED,
+        ).apply { setPadding(dp(4), 0, dp(4), dp(12)) })
         glyph.addView(divider())
         glyph.addView(LinearLayout(this).apply {
             gravity = Gravity.CENTER
@@ -275,8 +252,6 @@ class MainActivity : Activity() {
             addView(glyphMatrix, LinearLayout.LayoutParams(dp(72), dp(72)))
         })
         glyph.addView(brightnessCard())
-        glyph.addView(divider())
-        glyph.addView(customGlyphCard())
         diagnostics.addView(secondaryButton("Copy diagnostics") { copyDebugDump(false) })
         diagnostics.addView(secondaryButton("Copy raw diagnostics", ::confirmRawDebugDump))
         diagnostics.addView(text("Latest notification payload", 14f, MUTED).apply {
@@ -424,7 +399,6 @@ class MainActivity : Activity() {
         val now = System.currentTimeMillis()
         val state = store.read()
         val access = isNotificationAccessEnabled()
-        val glyphReady = state.glyphConfirmedAtMillis > 0L
         val packages = store.selectedApps()
         val apps = packages.mapNotNull(::labelForPackage).sorted()
         val live = state.liveMinutes(now)?.takeIf { access && state.sourcePackage in packages }
@@ -435,15 +409,13 @@ class MainActivity : Activity() {
             demo != null -> Home.DEMO
             apps.isEmpty() || !(access || getPreferences(MODE_PRIVATE).getBoolean("reviewedApps", false)) -> Home.APPS
             !access -> Home.ACCESS
-            !glyphReady && !screenOnly -> Home.GLYPH
             else -> Home.WAITING
         }
-        val setup = screen in setOf(Home.APPS, Home.ACCESS, Home.GLYPH)
+        val setup = screen in setOf(Home.APPS, Home.ACCESS)
         home.gravity = if (setup) Gravity.TOP else Gravity.CENTER
         step.visibility = visible(setup)
         waiting.visibility = visible(screen == Home.WAITING)
         eta.visibility = visible(minutes != null)
-        skip.visibility = visible(screen == Home.GLYPH)
         endTest.visibility = visible(screen == Home.DEMO)
         watchedNames.text = "Watching " + if (apps.size <= 2) apps.joinToString(" and ")
             else apps.take(2).joinToString(", ") + " + ${apps.size - 2} more"
@@ -453,9 +425,6 @@ class MainActivity : Activity() {
             Home.ACCESS -> setStep("Allow notification access",
                 "Android needs this permission to read ETAs. Only the apps you choose are watched, and nothing leaves your phone.",
                 "Continue", ::showNotificationAccessExplanation)
-            Home.GLYPH -> setStep("Set up Glyph",
-                "Choose ${getString(R.string.toy_name)} as your Always-on Glyph Toy to see the ETA when your phone is face down.",
-                "Open Glyph setup", ::showGlyphToyInstructions)
             Home.WAITING -> Unit
             Home.LIVE, Home.DEMO -> {
                 val count = requireNotNull(minutes)
@@ -478,22 +447,19 @@ class MainActivity : Activity() {
         if (page == Page.HOME && lastHome != screen) scroll.scrollTo(0, 0)
         lastHome = screen
         val brightness = store.glyphBrightnessPercent()
-        glyphMatrix.showMinutes(minutes, brightness, store.restingGlyphFrame())
+        glyphMatrix.showMinutes(minutes ?: 7, brightness, null)
         if (!brightnessDragging && brightnessSeekBar.progress != brightness) {
             brightnessSeekBar.progress = brightness
         }
         updateBrightnessLabel(if (brightnessDragging) brightnessSeekBar.progress else brightness)
         notificationState.text = if (access) "Enabled" else "Required"
         (notificationState.parent as? View)?.stateDescription = notificationState.text
-        glyphState.text = if (glyphReady) "Confirmed" else "Not set up"
-        (glyphState.parent as? View)?.stateDescription = glyphState.text
         test.isEnabled = live == null
         test.alpha = if (live == null) 1f else 0.45f
         test.text = if (live != null) "Test unavailable during a live ETA"
             else if (demo != null) "Restart 7-minute test" else "Run 7-minute test"
         rawText.text = state.rawNotification.ifBlank { getString(R.string.no_payload) }
-        restingGlyphStatus.text = getString(if (store.restingGlyphFrame() == null)
-            R.string.resting_glyph_builtin else R.string.resting_glyph_imported)
+
     }
 
     private fun setStep(title: String, body: String, button: String, action: () -> Unit) {
@@ -501,37 +467,6 @@ class MainActivity : Activity() {
         stepBody.text = body
         next.text = button
         stepAction = action
-    }
-
-    private fun customGlyphCard() = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        setPadding(dp(4), dp(16), dp(4), dp(18))
-
-        addView(text(getString(R.string.custom_glyph_title), 15f, Color.WHITE))
-        addView(text(getString(R.string.custom_glyph_description), 14f, MUTED).apply {
-            setPadding(0, dp(4), 0, dp(4))
-        })
-        restingGlyphStatus = label(getString(R.string.resting_glyph_builtin), MUTED).apply {
-            setPadding(0, dp(8), 0, dp(2))
-        }
-        addView(restingGlyphStatus)
-        addView(secondaryButton(getString(R.string.import_resting_glyph)) {
-            openRestingGlyphImporter()
-        })
-        addView(secondaryButton(getString(R.string.restore_resting_glyph)) {
-            store.clearRestingGlyphFrame()
-            DiagnosticLog.record(this@MainActivity, "Built-in Resting Glyph restored")
-            Toast.makeText(
-                this@MainActivity,
-                R.string.resting_glyph_restored_toast,
-                Toast.LENGTH_SHORT,
-            ).show()
-        })
-    }.apply {
-        layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply { bottomMargin = dp(18) }
     }
 
     private fun brightnessCard() = LinearLayout(this).apply {
@@ -625,34 +560,6 @@ class MainActivity : Activity() {
     }
 
     @Suppress("DEPRECATION")
-    private fun openRestingGlyphImporter() {
-        startActivityForResult(
-            Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "*/*"
-                putExtra(
-                    Intent.EXTRA_MIME_TYPES,
-                    arrayOf("application/json", "text/plain", "application/octet-stream"),
-                )
-            },
-            REQUEST_IMPORT_RESTING_GLYPH,
-        )
-    }
-
-    private fun readImportText(input: java.io.InputStream): String {
-        val result = StringBuilder()
-        input.bufferedReader().use { reader ->
-            val buffer = CharArray(4096)
-            while (true) {
-                val count = reader.read(buffer)
-                if (count < 0) break
-                result.append(buffer, 0, count)
-                require(result.length <= MAX_IMPORT_CHARACTERS) { "Design file is too large" }
-            }
-        }
-        return result.toString()
-    }
-
     private fun label(value: String, color: Int) =
         text(value, 12f, color, Typeface.BOLD).apply {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -710,17 +617,6 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun showGlyphToyInstructions() {
-        AlertDialog.Builder(this)
-            .setTitle("Set up Glyph")
-            .setMessage("In Glyph settings, choose " + getString(R.string.toy_name) + " as your Always-on Glyph Toy.")
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.open_glyph_toys) { _, _ ->
-                openGlyphToySettings()
-            }
-            .show()
-    }
-
     private fun chooseApps() {
         WatchedAppsPicker(this).show(store.selectedApps()) { selected ->
             store.setSelectedApps(selected)
@@ -745,20 +641,6 @@ class MainActivity : Activity() {
             )
         ) {
             showSettingsError()
-        }
-    }
-
-    private fun openGlyphToySettings() {
-        val opened = openFirstAvailable(
-            Intent().setComponent(GLYPH_TOY_MANAGER),
-            packageManager.getLaunchIntentForPackage(GLYPH_TOY_PACKAGE),
-        )
-        if (!opened) {
-            AlertDialog.Builder(this)
-                .setTitle(R.string.glyph_settings_unavailable_title)
-                .setMessage(R.string.glyph_settings_unavailable_message)
-                .setPositiveButton(android.R.string.ok, null)
-                .show()
         }
     }
 
@@ -819,10 +701,5 @@ class MainActivity : Activity() {
         const val ROW_PRESSED = 0xFF262626.toInt()
         const val FOREGROUND_REFRESH_MILLIS = 30_000L
         const val BRIGHTNESS_PERSIST_DELAY_MILLIS = 120L
-        const val REQUEST_IMPORT_RESTING_GLYPH = 4107
-        const val MAX_IMPORT_CHARACTERS = 256 * 1024
-        const val GLYPH_TOY_PACKAGE = "com.nothing.thirdparty"
-        val GLYPH_TOY_MANAGER = ComponentName(GLYPH_TOY_PACKAGE,
-            "com.nothing.thirdparty.matrix.toys.manager.ToysManagerActivity")
     }
 }

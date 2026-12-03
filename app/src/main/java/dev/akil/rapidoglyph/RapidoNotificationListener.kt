@@ -10,11 +10,19 @@ import android.service.notification.StatusBarNotification
 class RapidoNotificationListener : NotificationListenerService() {
     private val store by lazy { EtaStore(this) }
     private val handler = Handler(Looper.getMainLooper())
+    private val direct by lazy { DirectGlyph(applicationContext, store) }
+    private val refreshGlyph = Runnable { if (connected) direct.refresh() }
     private var currentKey: String? = null
     private var connected = false
     private val selection = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == EtaStore.KEY_SELECTED_APPS) handler.post {
             if (connected) chooseLatest(activeNotifications.orEmpty().asSequence())
+        }
+        if (key in setOf(EtaStore.KEY_SELECTED_APPS, EtaStore.KEY_ETA_AT,
+                EtaStore.KEY_TEST_ETA_AT, EtaStore.KEY_GLYPH_BRIGHTNESS_PERCENT,
+                EtaStore.KEY_DIRECT_GLYPH)) {
+            handler.removeCallbacks(refreshGlyph)
+            handler.post(refreshGlyph)
         }
     }
 
@@ -23,10 +31,12 @@ class RapidoNotificationListener : NotificationListenerService() {
         connected = true
         store.register(selection)
         chooseLatest(activeNotifications.orEmpty().asSequence())
+        direct.refresh()
     }
 
     override fun onListenerDisconnected() {
         connected = false
+        direct.stop()
         store.unregister(selection)
         currentKey = null
         store.clear()
@@ -35,6 +45,7 @@ class RapidoNotificationListener : NotificationListenerService() {
 
     override fun onDestroy() {
         connected = false
+        direct.stop()
         store.unregister(selection)
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
