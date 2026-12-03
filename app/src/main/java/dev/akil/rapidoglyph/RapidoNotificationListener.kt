@@ -1,55 +1,101 @@
 package dev.akil.rapidoglyph
 
 import android.app.Notification
+import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 
 class RapidoNotificationListener : NotificationListenerService() {
-    override fun onNotificationPosted(sbn: StatusBarNotification) {
-        if (sbn.packageName != RAPIDO_PACKAGE) return
-        DiagnosticLog.record(this, "Rapido notification posted")
-        capture(sbn.notification)
+    private val store by lazy { EtaStore(this) }
+    private val handler = Handler(Looper.getMainLooper())
+    private var currentKey: String? = null
+    private var connected = false
+    private val selection = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == EtaStore.KEY_SELECTED_APPS) handler.post {
+            if (connected) chooseLatest(activeNotifications.orEmpty().asSequence())
+        }
     }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        DiagnosticLog.record(this, "Notification listener connected")
-        activeNotifications
-            ?.filter { it.packageName == RAPIDO_PACKAGE }
-            ?.maxByOrNull { it.postTime }
-            ?.notification
-            ?.let(::capture)
+        connected = true
+        store.register(selection)
+        chooseLatest(activeNotifications.orEmpty().asSequence())
     }
 
-    private fun capture(notification: Notification) {
-        val lines = extractText(notification)
-        val nowMillis = System.currentTimeMillis()
-        val eta = NotificationEtaResolver.resolve(
-            lines = lines,
-            shortCriticalText = notification.shortCriticalText?.toString(),
-            whenMillis = notification.`when`,
-            nowMillis = nowMillis,
-        )
-        val raw = lines.joinToString(separator = "\n")
-        val store = EtaStore(this)
-        if (eta != null) {
-            store.save(eta, raw, nowMillis)
-            DiagnosticLog.record(this, "ETA captured: minutes=${eta.minutes}")
-        } else {
-            // A secondary Rapido notification (for example, an OTP) must not erase
-            // an ETA from the active ride. Keep it visible for diagnostics instead.
-            store.saveDiagnostic(raw, nowMillis)
-            DiagnosticLog.record(this, "Rapido notification captured without a parsed ETA")
+    override fun onListenerDisconnected() {
+        connected = false
+        store.unregister(selection)
+        currentKey = null
+        store.clear()
+        super.onListenerDisconnected()
+    }
+
+    override fun onDestroy() {
+        connected = false
+        store.unregister(selection)
+        handler.removeCallbacksAndMessages(null)
+        super.onDestroy()
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification) {
+        if (sbn.packageName !in store.selectedApps()) return
+        val candidate = asCandidate(sbn)
+        if (candidate != null) {
+            if (sbn.postTime >= store.read().etaUpdatedAtMillis) show(candidate)
+        } else if (currentKey == sbn.key) {
+            chooseLatest(activeNotifications.orEmpty().asSequence().filter { it.key != sbn.key })
         }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
-        if (sbn.packageName != RAPIDO_PACKAGE) return
-        val rapidoStillActive = activeNotifications
-            ?.any { it.packageName == RAPIDO_PACKAGE }
-            ?: false
-        DiagnosticLog.record(this, "Rapido notification removed: stillActive=$rapidoStillActive")
-        if (!rapidoStillActive) EtaStore(this).clear()
+        if (sbn.key == currentKey) {
+            chooseLatest(activeNotifications.orEmpty().asSequence().filter { it.key != sbn.key })
+        }
+    }
+
+    private fun chooseLatest(notifications: Sequence<StatusBarNotification>) {
+        val selected = store.selectedApps()
+        val candidate = notifications.filter { it.packageName in selected }
+            .mapNotNull(::asCandidate).maxByOrNull { it.notification.postTime }
+        if (candidate == null) {
+            currentKey = null
+            store.clear()
+        } else {
+            show(candidate)
+        }
+    }
+
+    private fun show(candidate: Candidate) {
+        currentKey = candidate.notification.key
+        store.save(candidate.eta, candidate.notification.packageName,
+            candidate.lines.joinToString("\n"), candidate.notification.postTime)
+    }
+
+    private data class Candidate(
+        val notification: StatusBarNotification,
+        val eta: ParsedEta,
+        val lines: List<String>,
+    )
+
+    private fun asCandidate(sbn: StatusBarNotification): Candidate? {
+        val notification = sbn.notification
+        if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
+        val isRapido = sbn.packageName == EtaStore.DEFAULT_SOURCE
+        val ongoing = notification.flags and Notification.FLAG_ONGOING_EVENT != 0
+        if (!isRapido && !ongoing) return null
+        val lines = extractText(notification)
+        val isProgress = notification.extras.getString(Notification.EXTRA_TEMPLATE)
+            ?.endsWith("ProgressStyle") == true ||
+            notification.extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN)
+        val eta = resolveWatchedEta(
+            lines, notification.shortCriticalText?.toString(), notification.`when`,
+            sbn.postTime, isRapido, isProgress,
+        ) ?: return null
+        if (System.currentTimeMillis() > sbn.postTime + (eta.minutes + 5L) * 60_000L) return null
+        return Candidate(sbn, eta, lines)
     }
 
     private fun extractText(notification: Notification): List<String> {
@@ -86,7 +132,4 @@ class RapidoNotificationListener : NotificationListenerService() {
         return values.distinct()
     }
 
-    private companion object {
-        const val RAPIDO_PACKAGE = "com.rapido.passenger"
-    }
 }

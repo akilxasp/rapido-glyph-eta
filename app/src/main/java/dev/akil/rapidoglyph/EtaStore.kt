@@ -10,6 +10,7 @@ data class EtaState(
     val glyphConfirmedAtMillis: Long,
     val testEtaAtMillis: Long = 0L,
     val testStartedAtMillis: Long = 0L,
+    val sourcePackage: String = "",
 ) {
     fun displayMinutes(nowMillis: Long = System.currentTimeMillis()): Int? {
         return displayEta(nowMillis)?.minutes
@@ -88,14 +89,29 @@ class EtaStore(context: Context) {
         glyphConfirmedAtMillis = preferences.getLong(KEY_GLYPH_CONFIRMED_AT, 0L),
         testEtaAtMillis = preferences.getLong(KEY_TEST_ETA_AT, 0L),
         testStartedAtMillis = preferences.getLong(KEY_TEST_STARTED_AT, 0L),
+        sourcePackage = preferences.getString(KEY_SOURCE_PACKAGE, "").orEmpty(),
     )
 
-    fun save(eta: ParsedEta, rawNotification: String, nowMillis: Long = System.currentTimeMillis()) {
+    fun selectedApps(): Set<String> =
+        preferences.getStringSet(KEY_SELECTED_APPS, setOf(DEFAULT_SOURCE)).orEmpty().toSet()
+
+    fun setSelectedApps(apps: Set<String>) {
+        if (apps == selectedApps()) return
+        val editor = preferences.edit().putStringSet(KEY_SELECTED_APPS, apps.toSet())
+        if (read().sourcePackage !in apps) {
+            editor.remove(KEY_ETA_AT).remove(KEY_RAW).remove(KEY_ETA_UPDATED_AT).remove(KEY_SOURCE_PACKAGE)
+        }
+        editor.apply()
+    }
+
+    fun save(eta: ParsedEta, sourcePackage: String, raw: String, postedAt: Long) {
+        if (sourcePackage !in selectedApps()) return
         preferences.edit()
-            .putLong(KEY_ETA_AT, nowMillis + eta.minutes * MILLIS_PER_MINUTE)
-            .putString(KEY_RAW, rawNotification)
-            .putLong(KEY_ETA_UPDATED_AT, nowMillis)
-            .putLong(KEY_PAYLOAD_UPDATED_AT, nowMillis)
+            .putLong(KEY_ETA_AT, postedAt + eta.minutes * MILLIS_PER_MINUTE)
+            .putString(KEY_SOURCE_PACKAGE, sourcePackage)
+            .putString(KEY_RAW, raw)
+            .putLong(KEY_ETA_UPDATED_AT, postedAt)
+            .putLong(KEY_PAYLOAD_UPDATED_AT, postedAt)
             .remove(KEY_TEST_ETA_AT)
             .remove(KEY_TEST_STARTED_AT)
             .apply()
@@ -185,6 +201,7 @@ class EtaStore(context: Context) {
 
     fun clear() {
         preferences.edit()
+            .remove(KEY_SOURCE_PACKAGE)
             .putLong(KEY_ETA_AT, 0L)
             .putString(KEY_RAW, "")
             .putLong(KEY_ETA_UPDATED_AT, 0L)
@@ -201,6 +218,9 @@ class EtaStore(context: Context) {
     }
 
     companion object {
+        const val KEY_SELECTED_APPS = "selected_apps"
+        const val DEFAULT_SOURCE = "com.rapido.passenger"
+        private const val KEY_SOURCE_PACKAGE = "source_package"
         const val KEY_ETA_AT = "eta_at"
         const val KEY_FORCE_REFRESH = "force_refresh"
         const val KEY_PREVIEW_REQUEST = "preview_request"

@@ -40,7 +40,7 @@ class MainActivity : Activity() {
     private lateinit var etaTextGroup: LinearLayout
     private lateinit var notificationRow: SetupRow
     private lateinit var glyphRow: SetupRow
-    private lateinit var essentialKeyRow: SetupRow
+    private lateinit var watchedNames: TextView
     private lateinit var setupSummary: Button
     private lateinit var setupRows: LinearLayout
     private lateinit var rawText: TextView
@@ -157,6 +157,9 @@ class MainActivity : Activity() {
         })
 
         content.addView(etaCard())
+        watchedNames = text("", 14f, MUTED).apply { setPadding(0, 0, 0, dp(4)) }
+        content.addView(watchedNames)
+        content.addView(secondaryButton("Watched apps") { chooseApps() })
         content.addView(sectionTitle(getString(R.string.setup_heading)))
         content.addView(setupCard())
         content.addView(sectionTitle(getString(R.string.glyph_brightness_heading)))
@@ -237,7 +240,7 @@ class MainActivity : Activity() {
                 setPadding(0, dp(8), dp(104), dp(4))
             }
             addView(etaValue)
-            etaMeta = text(getString(R.string.waiting_for_rapido), 14f, ON_DARK).apply {
+            etaMeta = text("Waiting for an ETA from your watched apps", 14f, ON_DARK).apply {
                 setPadding(0, dp(4), 0, 0)
             }
             addView(etaMeta)
@@ -301,13 +304,6 @@ class MainActivity : Activity() {
         setupRows.addView(glyphRow.container)
         setupRows.addView(divider())
 
-        essentialKeyRow = setupRow(
-            number = "03",
-            title = getString(R.string.essential_key_title),
-            description = getString(R.string.essential_key_description),
-            onClick = ::showEssentialKeyExplanation,
-        )
-        setupRows.addView(essentialKeyRow.container)
         addView(setupRows)
     }.apply {
         layoutParams = LinearLayout.LayoutParams(
@@ -647,7 +643,11 @@ class MainActivity : Activity() {
     private fun showNotificationAccessExplanation() {
         AlertDialog.Builder(this)
             .setTitle(R.string.notification_dialog_title)
-            .setMessage(R.string.notification_dialog_message)
+            .setMessage("Android grants access to notifications. Any Minute Now looks for ETAs only in the apps you select.\n\nIf Android says Restricted setting, open App info, tap ⋮ and Allow restricted settings, then return here.")
+            .setNeutralButton("App info") { _, _ ->
+                openFirstAvailable(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.fromParts("package", packageName, null)))
+            }
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.continue_label) { _, _ ->
                 openNotificationAccessSettings()
@@ -666,16 +666,17 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun showEssentialKeyExplanation() {
-        AlertDialog.Builder(this)
-            .setTitle(R.string.essential_key_dialog_title)
-            .setMessage(R.string.essential_key_dialog_message)
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.continue_label) { _, _ ->
-                openEssentialKeySettings()
-            }
-            .show()
+    private fun chooseApps() {
+        WatchedAppsPicker(this).show(store.selectedApps()) { selected ->
+            store.setSelectedApps(selected)
+            refresh()
+        }
     }
+
+    private fun labelForPackage(id: String): String? = runCatching {
+        packageManager.getApplicationInfo(id, 0).loadLabel(packageManager).toString()
+            .trim().takeUnless { it.isBlank() || it == id }
+    }.getOrNull()
 
     private fun openNotificationAccessSettings() {
         val component = ComponentName(this, RapidoNotificationListener::class.java)
@@ -702,20 +703,6 @@ class MainActivity : Activity() {
                 .setMessage(R.string.glyph_settings_unavailable_message)
                 .setPositiveButton(android.R.string.ok, null)
                 .show()
-        }
-    }
-
-    private fun openEssentialKeySettings() {
-        val component = ComponentName(this, EssentialKeyAccessibilityService::class.java)
-        if (!openFirstAvailable(
-                Intent(ACTION_ACCESSIBILITY_DETAILS_SETTINGS).putExtra(
-                    Intent.EXTRA_COMPONENT_NAME,
-                    component.flattenToString(),
-                ),
-                Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
-            )
-        ) {
-            showSettingsError()
         }
     }
 
@@ -761,9 +748,11 @@ class MainActivity : Activity() {
     private fun refresh() {
         val nowMillis = System.currentTimeMillis()
         val state = store.read()
+        val names = store.selectedApps().mapNotNull(::labelForPackage).sorted()
+        watchedNames.text = if (names.isEmpty()) "No installed apps selected"
+            else "Watching: " + names.joinToString()
         val brightnessPercent = store.glyphBrightnessPercent()
         val notificationAccess = isNotificationAccessEnabled()
-        val accessibilityAccess = isEssentialKeyAccessEnabled()
         val glyphConfirmed = state.glyphConfirmedAtMillis > 0L
         val setupComplete = notificationAccess && glyphConfirmed
         val displayEta = state.displayEta(nowMillis)
@@ -773,7 +762,7 @@ class MainActivity : Activity() {
         val presentation = when {
             displayEta?.source == DisplayEtaSource.RAPIDO -> {
                 EtaPresentation(
-                    getString(R.string.live_pickup_heading),
+                    labelForPackage(state.sourcePackage) ?: "Live ETA",
                     getString(R.string.minutes_value, displayEta.minutes),
                     etaFreshness(state.etaUpdatedAtMillis, nowMillis),
                     RED,
@@ -811,7 +800,7 @@ class MainActivity : Activity() {
                 EtaPresentation(
                     getString(R.string.ready_heading),
                     "—",
-                    getString(R.string.waiting_for_rapido),
+                    "Waiting for an ETA from your watched apps",
                     Color.WHITE,
                     null,
                 )
@@ -841,15 +830,6 @@ class MainActivity : Activity() {
                 getString(R.string.status_required)
             },
         )
-        updateSetupRow(
-            essentialKeyRow,
-            if (accessibilityAccess) {
-                getString(R.string.status_enabled)
-            } else {
-                getString(R.string.status_optional)
-            },
-        )
-
         val previous = previousSetupComplete
         if (previous == null || (!previous && setupComplete)) {
             setupExpanded = !setupComplete
@@ -959,15 +939,6 @@ class MainActivity : Activity() {
             "enabled_notification_listeners",
         ).orEmpty().split(':').any {
             ComponentName.unflattenFromString(it)?.packageName == packageName
-        }
-
-    private fun isEssentialKeyAccessEnabled(): Boolean =
-        Settings.Secure.getString(
-            contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-        ).orEmpty().split(':').any {
-            ComponentName.unflattenFromString(it)?.className ==
-                EssentialKeyAccessibilityService::class.java.name
         }
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()

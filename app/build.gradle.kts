@@ -16,6 +16,16 @@ android {
 
     }
 
+    buildTypes {
+        getByName("debug") {
+            applicationIdSuffix = ".cloudpreview"
+            versionNameSuffix = "-cloud-picker"
+            resValue("string", "app_name", "Any Minute Now Cloud Preview")
+            resValue("string", "toy_name", "Any Minute Now Cloud Preview")
+            resValue("string", "notification_listener_label", "Any Minute Now Cloud Preview")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
