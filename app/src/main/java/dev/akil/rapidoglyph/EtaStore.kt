@@ -104,10 +104,10 @@ class EtaStore(context: Context) {
         editor.apply()
     }
 
-    fun save(eta: ParsedEta, sourcePackage: String, raw: String, postedAt: Long) {
+    fun save(etaAtMillis: Long, sourcePackage: String, raw: String, postedAt: Long) {
         if (sourcePackage !in selectedApps()) return
         preferences.edit()
-            .putLong(KEY_ETA_AT, postedAt + eta.minutes * MILLIS_PER_MINUTE)
+            .putLong(KEY_ETA_AT, etaAtMillis)
             .putString(KEY_SOURCE_PACKAGE, sourcePackage)
             .putString(KEY_RAW, raw)
             .putLong(KEY_ETA_UPDATED_AT, postedAt)
@@ -165,6 +165,14 @@ class EtaStore(context: Context) {
     fun requestGlyphRefresh() {
         val nextToken = preferences.getLong(KEY_FORCE_REFRESH, 0L) + 1L
         preferences.edit().putLong(KEY_FORCE_REFRESH, nextToken).apply()
+    }
+
+    fun clockFallbackEnabled(): Boolean = preferences.getBoolean(KEY_CLOCK_FALLBACK, false)
+
+    fun setClockFallbackEnabled(enabled: Boolean) {
+        if (enabled != clockFallbackEnabled()) {
+            preferences.edit().putBoolean(KEY_CLOCK_FALLBACK, enabled).apply()
+        }
     }
 
     fun directGlyphEnabled(): Boolean = preferences.getBoolean(KEY_DIRECT_GLYPH, true)
@@ -229,6 +237,7 @@ class EtaStore(context: Context) {
     }
 
     companion object {
+        const val KEY_CLOCK_FALLBACK = "clock_fallback"
         const val KEY_DIRECT_GLYPH = "direct_glyph"
         const val KEY_SELECTED_APPS = "selected_apps"
         const val DEFAULT_SOURCE = "com.rapido.passenger"

@@ -18,7 +18,11 @@ object EtaParser {
     private val clockPattern =
         Regex("""(?i)\b(?:eta|arriv(?:e|es|ing)|pickup|by)\s*[:\-]?\s*(\d{1,2})[:.](\d{2})\s*(am|pm)?\b""")
 
-    fun parse(lines: Iterable<String>, now: LocalDateTime = LocalDateTime.now()): ParsedEta? {
+    fun parse(
+        lines: Iterable<String>,
+        now: LocalDateTime = LocalDateTime.now(),
+        allowClock: Boolean = true,
+    ): ParsedEta? {
         val candidates = lines
             .map(String::trim)
             .filter(String::isNotEmpty)
@@ -31,6 +35,7 @@ object EtaParser {
             }
         }
 
+        if (!allowClock) return null
         candidates.forEach { text ->
             val match = clockPattern.find(text) ?: return@forEach
             val hour = match.groupValues[1].toIntOrNull() ?: return@forEach

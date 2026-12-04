@@ -215,6 +215,19 @@ class MainActivity : Activity() {
         notificationState = text("", 14f, MUTED)
         settings.addView(statusRow("Notification access", notificationState, ::showNotificationAccessExplanation))
         settings.addView(divider())
+        settings.addView(Switch(this).apply {
+            text = "Read arrival times"
+            textSize = 16f
+            minHeight = dp(52)
+            setPadding(dp(4), 0, dp(4), 0)
+            isChecked = store.clockFallbackEnabled()
+            setOnCheckedChangeListener { _, enabled -> store.setClockFallbackEnabled(enabled) }
+        })
+        settings.addView(text(
+            "Use a watched app’s notification time, like ‘Drop-off at 09:55’, if it has no live countdown.",
+            14f, MUTED,
+        ).apply { setPadding(dp(4), 0, dp(4), dp(12)) })
+        settings.addView(divider())
         settings.addView(settingsRow("Glyph") { showPage(Page.GLYPH) })
         settings.addView(divider())
         test = settingsRow("Run 7-minute test") {

@@ -2,6 +2,7 @@ package dev.akil.rapidoglyph
 
 import android.app.Notification
 import android.content.SharedPreferences
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.service.notification.NotificationListenerService
@@ -12,10 +13,13 @@ class RapidoNotificationListener : NotificationListenerService() {
     private val handler = Handler(Looper.getMainLooper())
     private val direct by lazy { DirectGlyph(applicationContext, store) }
     private val refreshGlyph = Runnable { if (connected) direct.refresh() }
+    private val checkExpiry = Runnable {
+        if (connected) chooseLatest(activeNotifications.orEmpty().asSequence())
+    }
     private var currentKey: String? = null
     private var connected = false
     private val selection = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-        if (key == EtaStore.KEY_SELECTED_APPS) handler.post {
+        if (key == EtaStore.KEY_SELECTED_APPS || key == EtaStore.KEY_CLOCK_FALLBACK) handler.post {
             if (connected) chooseLatest(activeNotifications.orEmpty().asSequence())
         }
         if (key in setOf(EtaStore.KEY_SELECTED_APPS, EtaStore.KEY_ETA_AT,
@@ -38,6 +42,7 @@ class RapidoNotificationListener : NotificationListenerService() {
         connected = false
         direct.stop()
         store.unregister(selection)
+        handler.removeCallbacks(checkExpiry)
         currentKey = null
         store.clear()
         super.onListenerDisconnected()
@@ -52,61 +57,83 @@ class RapidoNotificationListener : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        if (sbn.packageName !in store.selectedApps()) return
-        val candidate = asCandidate(sbn)
-        if (candidate != null) {
-            if (sbn.postTime >= store.read().etaUpdatedAtMillis) show(candidate)
-        } else if (currentKey == sbn.key) {
+        if (!connected || sbn.packageName !in store.selectedApps()) return
+        chooseLatest(activeNotifications.orEmpty().asSequence().filter { it.key != sbn.key } + sbn)
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        if (connected && sbn.key == currentKey) {
             chooseLatest(activeNotifications.orEmpty().asSequence().filter { it.key != sbn.key })
         }
     }
 
-    override fun onNotificationRemoved(sbn: StatusBarNotification) {
-        if (sbn.key == currentKey) {
-            chooseLatest(activeNotifications.orEmpty().asSequence().filter { it.key != sbn.key })
-        }
+    override fun onNotificationRankingUpdate(rankingMap: RankingMap) {
+        if (connected) chooseLatest(activeNotifications.orEmpty().asSequence())
     }
 
     private fun chooseLatest(notifications: Sequence<StatusBarNotification>) {
         val selected = store.selectedApps()
+        val now = System.currentTimeMillis()
+        val fallbackEnabled = store.clockFallbackEnabled()
         val candidate = notifications.filter { it.packageName in selected }
-            .mapNotNull(::asCandidate).maxByOrNull { it.notification.postTime }
+            .mapNotNull { asCandidate(it, now, fallbackEnabled) }
+            .groupBy { it.notification.packageName }.values
+            .mapNotNull { candidates -> candidates.maxWithOrNull(compareBy<Candidate>(
+                { it.deadline.priority }, { it.notification.postTime },
+            )) }.maxByOrNull { it.notification.postTime }
+        handler.removeCallbacks(checkExpiry)
+        val state = store.read()
         if (candidate == null) {
             currentKey = null
-            store.clear()
-        } else {
-            show(candidate)
+            if (state.etaAtMillis != 0L) store.clear()
+            return
         }
-    }
-
-    private fun show(candidate: Candidate) {
-        currentKey = candidate.notification.key
-        store.save(candidate.eta, candidate.notification.packageName,
-            candidate.lines.joinToString("\n"), candidate.notification.postTime)
+        val sbn = candidate.notification
+        if (currentKey != sbn.key || state.etaAtMillis != candidate.deadline.atMillis ||
+            state.etaUpdatedAtMillis != sbn.postTime || state.rawNotification != candidate.diagnostic
+        ) {
+            currentKey = sbn.key
+            store.save(candidate.deadline.atMillis, sbn.packageName, candidate.diagnostic, sbn.postTime)
+        }
+        handler.postDelayed(checkExpiry, (candidate.deadline.atMillis - System.currentTimeMillis()).coerceAtLeast(1))
     }
 
     private data class Candidate(
         val notification: StatusBarNotification,
-        val eta: ParsedEta,
-        val lines: List<String>,
+        val deadline: WatchedDeadline,
+        val diagnostic: String,
     )
 
-    private fun asCandidate(sbn: StatusBarNotification): Candidate? {
+    private fun asCandidate(sbn: StatusBarNotification, now: Long, fallbackEnabled: Boolean): Candidate? {
         val notification = sbn.notification
         if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
+        val extras = notification.extras ?: return null
+        val promoted = Build.VERSION.SDK_INT >= 36 &&
+            notification.flags and Notification.FLAG_PROMOTED_ONGOING != 0
+        val chronometer = extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) &&
+            extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN)
+        val progress = extras.getString(Notification.EXTRA_TEMPLATE)?.endsWith("ProgressStyle") == true
         val isRapido = sbn.packageName == EtaStore.DEFAULT_SOURCE
         val ongoing = notification.flags and Notification.FLAG_ONGOING_EVENT != 0
-        if (!isRapido && !ongoing) return null
         val lines = extractText(notification)
-        val isProgress = notification.extras.getString(Notification.EXTRA_TEMPLATE)
-            ?.endsWith("ProgressStyle") == true ||
-            notification.extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN)
-        val eta = resolveWatchedEta(
-            lines, notification.shortCriticalText?.toString(), notification.`when`,
-            sbn.postTime, isRapido, isProgress,
+        val deadline = resolveWatchedDeadline(
+            lines = lines,
+            titles = listOfNotNull(extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+                extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString()),
+            shortText = notification.shortCriticalText?.toString(),
+            whenMillis = notification.`when`,
+            postedAt = sbn.postTime,
+            now = now,
+            isRapido = isRapido,
+            ongoing = ongoing,
+            promoted = promoted,
+            chronometer = chronometer,
+            progress = progress,
+            fallbackEnabled = fallbackEnabled,
         ) ?: return null
-        if (System.currentTimeMillis() > sbn.postTime + (eta.minutes + 5L) * 60_000L) return null
-        return Candidate(sbn, eta, lines)
+        val diagnostic = if (deadline.priority == CLOCK_FALLBACK_PRIORITY) "Notification arrival time (fallback)"
+            else lines.joinToString("\n")
+        return Candidate(sbn, deadline, diagnostic)
     }
 
     private fun extractText(notification: Notification): List<String> {

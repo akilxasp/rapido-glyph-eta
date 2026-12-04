@@ -11,6 +11,7 @@ object NotificationEtaResolver {
         whenMillis: Long,
         nowMillis: Long = System.currentTimeMillis(),
         zoneId: ZoneId = ZoneId.systemDefault(),
+        allowClock: Boolean = true,
     ): ParsedEta? {
         val candidates = buildList {
             shortCriticalText
@@ -19,7 +20,7 @@ object NotificationEtaResolver {
             addAll(lines)
         }
         val now = LocalDateTime.ofInstant(Instant.ofEpochMilli(nowMillis), zoneId)
-        EtaParser.parse(candidates, now)?.let { return it }
+        EtaParser.parse(candidates, now, allowClock)?.let { return it }
 
         val futureWhen = whenMillis - nowMillis
         if (futureWhen in 1..MAX_ETA_MILLIS) {

@@ -11,18 +11,18 @@ android {
         applicationId = "dev.akil.rapidoglyph"
         minSdk = 34
         targetSdk = 36
-        versionCode = 13
+        versionCode = 14
         versionName = "0.6.0"
 
     }
 
     buildTypes {
         getByName("debug") {
-            applicationIdSuffix = ".directpreview"
-            versionNameSuffix = "-direct-glyph"
-            resValue("string", "app_name", "Any Minute Now Direct Preview")
-            resValue("string", "toy_name", "Any Minute Now Direct Preview")
-            resValue("string", "notification_listener_label", "Any Minute Now Direct Preview")
+            applicationIdSuffix = ".arrivalpreview"
+            versionNameSuffix = "-arrival-fallback"
+            resValue("string", "app_name", "Any Minute Now Arrival Preview")
+            resValue("string", "toy_name", "Any Minute Now Arrival Preview")
+            resValue("string", "notification_listener_label", "Any Minute Now Arrival Preview")
         }
     }
 
