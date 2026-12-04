@@ -74,6 +74,26 @@ class EtaStore(context: Context) {
     private val preferences =
         context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
 
+    fun selectedApps(): Set<String> =
+        preferences.getStringSet(KEY_SELECTED_APPS, setOf("com.rapido.passenger"))!!.toSet()
+
+    fun setSelectedApps(packages: Set<String>) {
+        clear()
+        preferences.edit().putStringSet(KEY_SELECTED_APPS, packages.toSet()).apply()
+    }
+
+    fun saveNotification(etaAtMillis: Long, source: String, updatedAt: Long) {
+        if (preferences.getLong(KEY_ETA_AT, 0L) == etaAtMillis &&
+            preferences.getString(KEY_RAW, "") == source) return
+        preferences.edit()
+            .putLong(KEY_ETA_AT, etaAtMillis)
+            .putString(KEY_RAW, source)
+            .putLong(KEY_ETA_UPDATED_AT, updatedAt)
+            .putLong(KEY_PAYLOAD_UPDATED_AT, System.currentTimeMillis())
+            .withoutPreview()
+            .apply()
+    }
+
     fun read(): EtaState = EtaState(
         etaAtMillis = preferences.getLong(KEY_ETA_AT, 0L),
         rawNotification = preferences.getString(KEY_RAW, "").orEmpty(),
@@ -123,6 +143,16 @@ class EtaStore(context: Context) {
             .apply()
     }
 
+    fun endPreview() {
+        preferences.edit().withoutPreview().apply()
+    }
+
+    private fun android.content.SharedPreferences.Editor.withoutPreview() =
+        remove(KEY_TEST_ETA_AT)
+            .remove(KEY_TEST_STARTED_AT)
+            // Keep the token sequence and mark it handled so a queued demo cannot reappear.
+            .putLong(KEY_PREVIEW_HANDLED, preferences.getLong(KEY_PREVIEW_REQUEST, 0L))
+
     fun takePendingPreview(
         nowMillis: Long = System.currentTimeMillis(),
     ): GlyphPreview? {
@@ -139,11 +169,6 @@ class EtaStore(context: Context) {
             token = token,
             minutes = preferences.getInt(KEY_PREVIEW_MINUTES, 7).coerceIn(1, 99),
         )
-    }
-
-    fun requestGlyphRefresh() {
-        val nextToken = preferences.getLong(KEY_FORCE_REFRESH, 0L) + 1L
-        preferences.edit().putLong(KEY_FORCE_REFRESH, nextToken).apply()
     }
 
     fun glyphBrightnessPercent(): Int =
@@ -201,8 +226,8 @@ class EtaStore(context: Context) {
     }
 
     companion object {
+        const val KEY_SELECTED_APPS = "selected_apps"
         const val KEY_ETA_AT = "eta_at"
-        const val KEY_FORCE_REFRESH = "force_refresh"
         const val KEY_PREVIEW_REQUEST = "preview_request"
         const val KEY_TEST_ETA_AT = "test_eta_at"
         const val KEY_GLYPH_BRIGHTNESS_PERCENT = "glyph_brightness_percent"

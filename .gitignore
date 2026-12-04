@@ -6,6 +6,8 @@ local.properties
 /app/build/
 /captures/
 .DS_Store
+*.jks
+*.keystore
 
 # Nothing's Glyph Matrix SDK is proprietary and may not be redistributed.
 /app/libs/*.aar

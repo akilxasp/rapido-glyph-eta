@@ -1,7 +1,7 @@
 package dev.akil.rapidoglyph
 
 import android.content.Context
-import android.content.ComponentName
+import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.provider.Settings
 import java.text.SimpleDateFormat
@@ -45,16 +45,14 @@ object DiagnosticLog {
             context.contentResolver,
             "enabled_notification_listeners",
         ).orEmpty().contains(context.packageName)
-        val accessibilityAccess = Settings.Secure.getString(
-            context.contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-        ).orEmpty().split(':').any {
-            ComponentName.unflattenFromString(it)?.className ==
-                EssentialKeyAccessibilityService::class.java.name
-        }
         val version = runCatching {
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
             "${info.versionName} (${info.longVersionCode})"
+        }.getOrElse { "unknown (${it.javaClass.simpleName})" }
+        val debuggable = context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        val installer = runCatching {
+            context.packageManager.getInstallSourceInfo(context.packageName)
+                .installingPackageName ?: "none"
         }.getOrElse { "unknown (${it.javaClass.simpleName})" }
         val events = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
             .getString(KEY_EVENTS, "")
@@ -62,16 +60,17 @@ object DiagnosticLog {
             .ifBlank { "(no diagnostic events recorded)" }
 
         return """
-            Rapido Glyph ETA debug dump
+            Any Minute Now debug dump
             generated=${System.currentTimeMillis()}
             app=$version
             package=${context.packageName}
+            debuggable=$debuggable
+            installer=$installer
             device=${Build.MANUFACTURER} ${Build.MODEL}
             product=${Build.PRODUCT}
             android=${Build.VERSION.RELEASE} sdk=${Build.VERSION.SDK_INT}
             build=${Build.DISPLAY}
             notificationAccess=$notificationAccess
-            essentialKeyAccessibility=$accessibilityAccess
             glyphBrightnessPercent=${etaStore.glyphBrightnessPercent()}
             restingGlyph=${if (etaStore.restingGlyphFrame() == null) "BUILT_IN" else "IMPORTED"}
             displayMinutes=${displayEta?.minutes}
@@ -83,7 +82,7 @@ object DiagnosticLog {
             payloadUpdatedAtMillis=${state.payloadUpdatedAtMillis}
             glyphConfirmedAtMillis=${state.glyphConfirmedAtMillis}
 
-            --- latest Rapido notification payload ---
+            --- current notification source ---
             ${if (includeRawPayload) {
                 state.rawNotification.ifBlank { "(none)" }
             } else {

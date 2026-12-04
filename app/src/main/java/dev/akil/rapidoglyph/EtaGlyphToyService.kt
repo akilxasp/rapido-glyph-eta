@@ -10,24 +10,20 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
-import android.text.format.DateFormat
 import com.nothing.ketchum.Glyph
 import com.nothing.ketchum.GlyphMatrixFrame
 import com.nothing.ketchum.GlyphMatrixManager
 import com.nothing.ketchum.GlyphToy
-import java.util.Calendar
 
 class EtaGlyphToyService : Service() {
     private var matrixManager: GlyphMatrixManager? = null
     private var glyphReady = false
     private lateinit var etaStore: EtaStore
-    private val animationToken = Any()
 
     private val preferenceListener =
         SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             when (key) {
-                EtaStore.KEY_FORCE_REFRESH -> playEssentialKeyAnimation()
-                EtaStore.KEY_ETA_AT -> renderEta()
+                EtaStore.KEY_ETA_AT, EtaStore.KEY_TEST_ETA_AT -> renderEta()
                 EtaStore.KEY_PREVIEW_REQUEST -> playPendingPreview()
                 EtaStore.KEY_GLYPH_BRIGHTNESS_PERCENT -> renderEta()
                 EtaStore.KEY_RESTING_GLYPH_FRAME -> renderEta()
@@ -102,7 +98,6 @@ class EtaGlyphToyService : Service() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         DiagnosticLog.record(this, "Glyph Toy service unbound: action=${intent?.action}")
-        eventHandler.removeCallbacksAndMessages(animationToken)
         glyphReady = false
         runCatching { matrixManager?.turnOff() }
             .onFailure { DiagnosticLog.record(this, "Glyph turnOff failed", it) }
@@ -114,7 +109,6 @@ class EtaGlyphToyService : Service() {
 
     override fun onDestroy() {
         DiagnosticLog.record(this, "Glyph Toy service destroyed")
-        eventHandler.removeCallbacksAndMessages(animationToken)
         glyphReady = false
         etaStore.unregister(preferenceListener)
         runCatching { matrixManager?.unInit() }
@@ -127,41 +121,9 @@ class EtaGlyphToyService : Service() {
         render(etaStore.read().displayMinutes())
     }
 
-    private fun playEssentialKeyAnimation() {
-        eventHandler.removeCallbacksAndMessages(animationToken)
-        val now = Calendar.getInstance()
-        val hourOfDay = now.get(Calendar.HOUR_OF_DAY)
-        val minute = now.get(Calendar.MINUTE)
-        val frames = MatrixRenderer.essentialKeyAnimation(
-            hourOfDay = hourOfDay,
-            minute = minute,
-            use24HourFormat = DateFormat.is24HourFormat(this),
-        )
-        DiagnosticLog.record(
-            this,
-            "Essential Key edge animation started: frames=${frames.size} clock=true",
-        )
-        frames.forEachIndexed { index, frame ->
-            eventHandler.postDelayed(
-                { submitFrame(frame) },
-                animationToken,
-                index * ANIMATION_FRAME_MILLIS,
-            )
-        }
-        eventHandler.postDelayed(
-            {
-                renderEta()
-                DiagnosticLog.record(this, "Essential Key animation completed; ETA restored")
-            },
-            animationToken,
-            frames.size * ANIMATION_FRAME_MILLIS,
-        )
-    }
-
     private fun playPendingPreview(): Boolean {
         if (!glyphReady) return false
         val preview = etaStore.takePendingPreview() ?: return false
-        eventHandler.removeCallbacksAndMessages(animationToken)
         DiagnosticLog.record(
             this,
             "7-minute test displayed: token=${preview.token} " +
@@ -203,6 +165,5 @@ class EtaGlyphToyService : Service() {
 
     private companion object {
         const val EVENT_DATA_KEY = "data"
-        const val ANIMATION_FRAME_MILLIS = 70L
     }
 }

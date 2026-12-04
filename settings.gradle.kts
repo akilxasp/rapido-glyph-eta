@@ -14,6 +14,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Rapido Glyph ETA"
+rootProject.name = "Any Minute Now"
 include(":app")
 

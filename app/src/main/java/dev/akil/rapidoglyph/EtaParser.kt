@@ -23,6 +23,14 @@ object EtaParser {
             .map(String::trim)
             .filter(String::isNotEmpty)
 
+        val hours = Regex("""(?i)\b(\d{1,2})\s*(?:hours?|hrs?|h)\b(?:\s*(\d{1,2})\s*(?:minutes?|mins?|m)\b)?""")
+        candidates.forEach { text ->
+            val match = hours.find(text) ?: return@forEach
+            val minutes = match.groupValues[1].toInt() * 60 +
+                (match.groupValues[2].toIntOrNull() ?: 0)
+            return ParsedEta(minutes).takeIf { minutes in 0..180 }
+        }
+
         candidates.forEach { text ->
             relativePatterns.forEach { pattern ->
                 val match = pattern.find(text) ?: return@forEach

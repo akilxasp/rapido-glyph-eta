@@ -1,5 +1,8 @@
 name: Android checks
 
+permissions:
+  contents: read
+
 on:
   push:
   pull_request:
@@ -9,6 +12,11 @@ on:
         description: Build and upload an installable debug APK
         required: true
         default: false
+        type: boolean
+      redesigned_preview:
+        description: Build Any Minute Now Preview alongside the installed release
+        required: false
+        default: true
         type: boolean
 
 jobs:
@@ -30,11 +38,18 @@ jobs:
         run: ./gradlew testDebugUnitTest
       - name: Build debug APK
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_apk }}
-        run: ./gradlew assembleDebug
+        env:
+          REDESIGNED_PREVIEW: ${{ inputs.redesigned_preview }}
+        run: |
+          if [ "$REDESIGNED_PREVIEW" = true ]; then
+            ./gradlew -PamnPreview assembleDebug
+          else
+            ./gradlew assembleDebug
+          fi
       - name: Upload installable APK
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_apk }}
         uses: actions/upload-artifact@v4
         with:
-          name: rapido-glyph-eta-debug
+          name: ${{ inputs.redesigned_preview && 'any-minute-now-preview' || 'rapido-glyph-eta-debug' }}
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error

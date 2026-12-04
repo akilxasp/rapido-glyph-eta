@@ -1,92 +1,89 @@
 package dev.akil.rapidoglyph
 
 import android.app.Notification
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.content.SharedPreferences
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 
+// Keep the component name so existing notification-access grants survive updates.
 class RapidoNotificationListener : NotificationListenerService() {
-    override fun onNotificationPosted(sbn: StatusBarNotification) {
-        if (sbn.packageName != RAPIDO_PACKAGE) return
-        DiagnosticLog.record(this, "Rapido notification posted")
-        capture(sbn.notification)
+    private lateinit var store: EtaStore
+    private var connected = false
+    private val handler = Handler(Looper.getMainLooper())
+    private val rescan = Runnable { if (connected) refreshFromActive() }
+    private val preferenceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == EtaStore.KEY_SELECTED_APPS && connected) refreshFromActive()
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        store = EtaStore(this)
+        store.register(preferenceListener)
     }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        DiagnosticLog.record(this, "Notification listener connected")
-        activeNotifications
-            ?.filter { it.packageName == RAPIDO_PACKAGE }
-            ?.maxByOrNull { it.postTime }
-            ?.notification
-            ?.let(::capture)
+        connected = true
+        store.clear() // Drop legacy raw payloads before rebuilding from active notifications.
+        refreshFromActive()
     }
 
-    private fun capture(notification: Notification) {
-        val lines = extractText(notification)
-        val nowMillis = System.currentTimeMillis()
-        val eta = NotificationEtaResolver.resolve(
-            lines = lines,
-            shortCriticalText = notification.shortCriticalText?.toString(),
-            whenMillis = notification.`when`,
-            nowMillis = nowMillis,
-        )
-        val raw = lines.joinToString(separator = "\n")
-        val store = EtaStore(this)
-        if (eta != null) {
-            store.save(eta, raw, nowMillis)
-            DiagnosticLog.record(this, "ETA captured: minutes=${eta.minutes}")
-        } else {
-            // A secondary Rapido notification (for example, an OTP) must not erase
-            // an ETA from the active ride. Keep it visible for diagnostics instead.
-            store.saveDiagnostic(raw, nowMillis)
-            DiagnosticLog.record(this, "Rapido notification captured without a parsed ETA")
-        }
+    override fun onListenerDisconnected() {
+        connected = false
+        handler.removeCallbacks(rescan)
+        super.onListenerDisconnected()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(rescan)
+        store.unregister(preferenceListener)
+        super.onDestroy()
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification) {
+        if (sbn.packageName in store.selectedApps()) refreshFromActive(replacement = sbn)
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
-        if (sbn.packageName != RAPIDO_PACKAGE) return
-        val rapidoStillActive = activeNotifications
-            ?.any { it.packageName == RAPIDO_PACKAGE }
-            ?: false
-        DiagnosticLog.record(this, "Rapido notification removed: stillActive=$rapidoStillActive")
-        if (!rapidoStillActive) EtaStore(this).clear()
+        if (sbn.packageName in store.selectedApps()) refreshFromActive(removedKey = sbn.key)
     }
 
-    private fun extractText(notification: Notification): List<String> {
-        val extras = notification.extras
-        val preferredKeys = listOf(
-            Notification.EXTRA_TITLE,
-            Notification.EXTRA_TITLE_BIG,
-            Notification.EXTRA_TEXT,
-            Notification.EXTRA_BIG_TEXT,
-            Notification.EXTRA_SUB_TEXT,
-            Notification.EXTRA_SUMMARY_TEXT,
-            Notification.EXTRA_INFO_TEXT,
-        )
-
-        val values = buildList {
-            notification.shortCriticalText
-                ?.toString()
-                ?.takeIf(String::isNotBlank)
-                ?.let { add("shortCriticalText=$it") }
-            preferredKeys.forEach { key -> extras.get(key)?.toString()?.let(::add) }
-            extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
-                ?.map(CharSequence::toString)
-                ?.let(::addAll)
-
-            // Diagnostic fallback: useful if Rapido puts the status-bar ETA in a custom extra.
-            extras.keySet().sorted().forEach { key ->
-                val value = extras.get(key)
-                if (value is CharSequence && key !in preferredKeys) {
-                    add("$key=$value")
-                }
-            }
+    private fun refreshFromActive(replacement: StatusBarNotification? = null, removedKey: String? = null) {
+        handler.removeCallbacks(rescan)
+        val selected = store.selectedApps()
+        val active = runCatching { activeNotifications?.toList().orEmpty() }.getOrElse {
+            DiagnosticLog.record(this, "Active notifications unavailable", it)
+            return
         }
-
-        return values.distinct()
-    }
-
-    private companion object {
-        const val RAPIDO_PACKAGE = "com.rapido.passenger"
+        val items = (active.filter { it.key != removedKey && it.key != replacement?.key } +
+            listOfNotNull(replacement))
+            .filter { it.packageName in selected && it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }
+            .map { sbn ->
+                val n = sbn.notification
+                val extras = n.extras
+                val lines = listOf(
+                    Notification.EXTRA_TITLE, Notification.EXTRA_TEXT, Notification.EXTRA_BIG_TEXT,
+                    Notification.EXTRA_SUB_TEXT, Notification.EXTRA_SUMMARY_TEXT,
+                ).mapNotNull { extras.getCharSequence(it)?.toString() } +
+                    extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES).orEmpty().map { it.toString() }
+                TimedNotification(
+                    sbn.key, sbn.packageName, sbn.postTime, lines,
+                    if (Build.VERSION.SDK_INT >= 36) n.shortCriticalText?.toString() else null,
+                    n.`when`,
+                    extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER) &&
+                        !extras.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN),
+                )
+            }
+        if (connected && items.isNotEmpty()) handler.postDelayed(rescan, 60_000L)
+        val winner = selectTimedNotification(items, selected, System.currentTimeMillis())
+        if (winner == null) {
+            if (store.read().etaAtMillis != 0L) store.clear()
+        } else {
+            // Persist derived timing and source only, never notification message contents.
+            store.saveNotification(winner.atMillis, winner.notification.packageName, winner.notification.postedAt)
+        }
     }
 }

@@ -1,132 +1,79 @@
-# Rapido Glyph ETA
+# Any Minute Now
 
-An Android proof of concept for the Nothing Phone (4a) Pro. It reads Rapido
-passenger notifications, extracts the pickup ETA, and displays it on the
-phone's 13×13 Glyph Matrix.
-
-## How it works
-
-1. `RapidoNotificationListener` receives notifications from
-   `com.rapido.passenger`.
-2. The app first reads Android 16's Live Update status-chip value
-   (`shortCriticalText`) or future `when` timestamp, then falls back to visible
-   notification text such as `7 min` or `arriving by 10:45 PM`.
-3. The latest arrival time is stored locally in app-private preferences and
-   counted down once per minute. It expires five minutes after arrival.
-4. `EtaGlyphToyService` renders values such as `7m` or `12m` as a 3×5 pixel
-   font on the 13×13 matrix.
-
-The app does not use the network and does not send notification content
-anywhere.
-
-## Continuous integration
-
-Pushes and pull requests run unit tests only. They do not assemble or upload
-an APK. To create an installable debug APK, manually run the **Android checks**
-workflow and enable its **Build and upload an installable debug APK** option.
-
-## Important platform constraint
-
-Phone (4a) Pro supports only Always-On Display (AOD) Glyph Toys. After
-installing the app, select **Rapido ETA** in:
-
-`Settings → Glyph Interface → Flip to Glyph → Always-on Glyph Toy`
-
-Only one AOD Glyph Toy can be selected at a time.
+Displays time remaining from selected app notifications on the Nothing Phone
+(4a) Pro 13×13 Glyph Matrix. Formerly Rapido Glyph ETA; the Android package and
+notification listener identity are retained for upgrades.
 
 ## Setup
 
-Requirements:
+1. Grant notification access using the app setup button.
+2. Select **Any Minute Now** as the Always-on Glyph Toy in Nothing settings.
+3. Tap **CHOOSE APPS**, select installed apps and save. Rapido is selected by
+   default for existing users. Clearing every selection disables processing.
 
-- Android Studio with Android SDK 36
-- JDK 17
-- Nothing Phone (4a) Pro
-- Nothing's Glyph Matrix SDK 2.0
+Search Watched apps by app name. Previously selected apps remain removable even
+if they are uninstalled. If Android marks Notification access as a restricted
+setting, the permission dialog links to **App info**. Open its overflow menu,
+choose **Allow restricted settings**, then return to grant Notification access.
+Android's
+notification permission remains broad; the selection filters processing inside
+this app and does not narrow the operating-system grant.
 
-Then:
+## Supported notifications
 
-1. Download `glyph-matrix-sdk-2.0.aar` from the official
-   [Glyph Matrix Developer Kit][gdk].
-2. Put it at `app/libs/glyph-matrix-sdk-2.0.aar`.
-3. Open this repository in Android Studio and install the `debug` build.
-4. Follow the two required setup rows in the app:
-   grant notification access, then select the **Rapido ETA** Always-On Glyph Toy.
-5. Optionally enable **Refresh with Essential Key**.
-6. Expand **Developer tools** and use **Preview 7 min on Glyph** before a real ride.
-   Preview frames expire after three seconds and never replace a live Rapido ETA.
+English minute/hour estimates, arrival clock times, Android Live Update short
+critical text and future notification timestamps. Native countdown timers can
+use their end timestamp. Count-up chronometers, percentage-only progress and
+elapsed-time text are ignored. Parsing is heuristic: arbitrary wording,
+non-English notifications, custom layouts and apps without explicit time data
+may not work. No integration with Nothing's internal Glyph Progress parser.
 
-The in-app **Glyph brightness** slider scales only the frames submitted by
-Rapido Glyph ETA. It is stored independently and does not change Nothing OS's
-device-wide Glyph brightness setting.
+Earliest upcoming deadline wins; ties use notification key ordering. Removing
+an alert or changing app selection re-evaluates remaining active notifications.
+Relative times are anchored to notification post time so rescanning cannot
+restart a countdown. Expired estimates remain eligible for five minutes only
+when no upcoming deadline exists. Estimates up to 180 minutes are supported;
+the current two-digit matrix caps its display at 99 minutes.
 
-The main screen’s **Custom Glyph** section can import a Glyph Museum JSON design as the resting frame.
-The app expands Phone (4a) Pro's 137 physical LED values into the SDK's 13×13
-coordinate space; full 169-value matrix files are accepted too. It preserves
-relative intensity, scales the brightest pixel to full output, and stores the
-design locally until **Restore built-in Resting Glyph** is used.
+The app shows the source app alongside the ETA. Background rescans run while
+Android schedules the listener; there is no wake lock or exact-timing guarantee.
 
-## Essential Key refresh
+## Privacy and permissions
 
-Android may suspend background timers while the phone is locked. For a
-user-triggered refresh without holding a wake lock, enable **Essential Key
-Glyph refresh** under Android Accessibility settings. A press of the Nothing
-Essential Key resubmits the current ETA frame.
-Before restoring the ETA, a short circular confirmation animation sends two
-fading trails from the ring's rightmost point around its upper and lower arcs
-to the leftmost point.
+No Accessibility service or Essential Key capture. No Internet permission.
+Notification access is Android special access, separate from ordinary app
+permissions and the permission to post this app's own notifications. Android
+bundles read/reply/control capabilities; the app never invokes reply,
+dismissal, snooze or mode-changing operations.
 
-The accessibility service requests hardware key filtering only, cannot
-retrieve window content, does not consume the key event, and does not use the
-network. Android permits only one accessibility service to filter hardware
-keys at a time, so other key-remapping accessibility services must be disabled
-while using this feature.
+Only selected app notifications are parsed. Only source package and derived
+arrival/update timestamps are persisted, not notification text. Diagnostics
+show that source instead of a raw notification payload. Existing legacy text
+is cleared on selection changes or replaced by the next captured timed alert.
 
-If the ETA is visible in the app but not on the matrix, use **Copy redacted
-debug dump**. It contains device/app build details and recent Glyph Toy
-service events, but replaces notification content with a size summary. A raw
-dump remains available behind a warning for cases where the exact notification
-wording is required; review it for names, phone numbers, locations, PINs, and
-booking details before sharing.
+Custom Glyph JSON import, proportional brightness and the seven-minute preview
+remain available. Live data takes priority over previews.
 
-The manifest uses Nothing's `test` key. The API-key restriction was removed
-for apps targeting Android 16+, but the metadata remains for compatibility.
+## Build
 
-## First real-ride test
+Use JDK 17 or newer, Android SDK 36 and Nothing's official
+[glyph-matrix-sdk-2.0.aar](https://github.com/Nothing-Developer-Programme/GlyphMatrix-Developer-Kit)
+in `app/libs/` (not redistributed in source).
 
-Rapido's exact notification wording and custom extras can change. Developer
-tools show the complete text payload locally on the device. If the ETA appears
-in the status bar but is not parsed, use the warned raw dump only when the
-exact text is needed, and remove names, phone numbers, locations, PINs, or
-other personal details before sharing. Add the new wording as a failing test
-in `EtaParserTest`, then update the parser.
+```sh
+./gradlew testDebugUnitTest testReleaseUnitTest
+```
 
-Android 16 exposes the status-chip value used by Live Update notifications.
-This project reads that value when Rapido supplies it, then falls back to the
-underlying notification text.
+Release signing uses `RAPIDO_KEYSTORE_FILE`, `RAPIDO_KEYSTORE_PASSWORD`,
+`RAPIDO_KEY_ALIAS`, `RAPIDO_KEY_PASSWORD` environment variables. Keep credentials
+outside the repository. APK assembly is manual; pushes run tests only.
 
-## Scope
+Payment compatibility after Accessibility removal requires device testing.
+This is an experimental app, unaffiliated with Nothing or notification sources.
+Source is MIT licensed; Nothing SDK and bundled Doto font retain their licenses.
 
-Current:
+## Visual system
 
-- Rapido passenger app only
-- Relative and clock-time ETAs
-- 0–99 minute display
-- Local-only processing
+The goal is to know when to look again without picking up the phone. Setup shows one next step at a time, from choosing apps to connecting the Glyph. Once enabled, Home shows only the next ETA or what it’s waiting for. The permission-free sample can be stopped at any time. Settings contains watched apps, setup, a native 13×13 preview, brightness, resting art and diagnostics. See [the product and UX rationale](docs/phone-down-ux.md).
 
-Next:
-
-- Test against real Rapido notification samples
-- Improve the toy preview and matrix layout
-- Add other ride-hailing apps behind explicit adapters
-
-## Licence
-
-This repository's source is MIT licensed. Nothing's proprietary Glyph Matrix
-SDK is not included and remains subject to [Nothing's SDK licence][gdk-license].
-
-The bundled Doto title font is provided by Google Fonts under the SIL Open
-Font License 1.1. Its licence text is included in
-`app/src/main/res/raw/doto_ofl.txt`.
-
-[gdk]: https://github.com/Nothing-Developer-Programme/GlyphMatrix-Developer-Kit
-[gdk-license]: https://github.com/Nothing-Developer-Programme/GlyphMatrix-Developer-Kit/blob/main/LICENSE.md
+The on-screen numerals use a locally bundled Dots Engine display. The physical Glyph, notification access and countdown calculations remain native. See [display build and licensing](display-web/README.md).
